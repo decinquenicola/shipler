@@ -110,9 +110,9 @@ def clone(o, name, pos, parent=None):
     c = bpy.data.objects.new(name, o.data); bpy.context.scene.collection.objects.link(c); c.location = g2b(pos)
     if parent: c.parent = parent
     return c
-def save(n):
+def save(n, uv=False):
     os.makedirs(OUT, exist_ok=True)
-    bpy.ops.export_scene.gltf(filepath=os.path.join(OUT, n + '.glb'), export_format='GLB', export_apply=False, export_texcoords=False,
+    bpy.ops.export_scene.gltf(filepath=os.path.join(OUT, n + '.glb'), export_format='GLB', export_apply=False, export_texcoords=uv,
         export_yup=True, export_animations=False, export_materials='EXPORT', export_tangents=False)
     t = sum(len(o.data.polygons) for o in bpy.data.objects if o.type == 'MESH')
     print('SALVATO', n, len(bpy.data.objects), 'oggetti', t, 'facce')

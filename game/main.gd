@@ -2,13 +2,14 @@ extends Node3D
 ## Avvio, menu, ciclo di gioco, interazioni.
 
 enum M { LOADING, MENU, PLAY, PAUSE, DEAD }
-const SAVE := "user://salvataggio.json"
+const SAVES := {"casa": "user://salvataggio.json", "torre": "user://salvataggio-torre.json"}
 const CFG := "user://impostazioni.cfg"
 const REACH := 2.3
-const START := Vector3(0.4, 0.05, 6.8)
 
 var mode := M.LOADING
-var sim: ElevatorSim
+var level := ""
+var busy := false             # un caricamento e' in corso
+var sim: LiftSim
 var world: World
 var player: Player
 var hud: Hud
@@ -31,9 +32,21 @@ var leaving := false
 var fps_l: Label
 var fps_t := 0.0
 var fps_n := 0
-var set_ := {"quality": 3, "res": 1200, "full": true, "vsync": true, "fps": true, "gi": 1, "sens": 1.0, "vol": 0.8, "fov": 78.0}
+var set_ := {"quality": 3, "res": 1200, "full": true, "vsync": true, "fps": true, "gi": 1, "sens": 1.0, "vol": 0.8, "fov": 78.0, "level": "casa"}
+
+## Fino alla 0.1 il gioco si chiamava in un altro modo e Godot tiene i dati in una cartella con il nome del gioco:
+## al primo avvio si copiano salvataggio e opzioni di allora. Gli originali restano dove sono.
+func _import_old() -> void:
+	var old := OS.get_user_data_dir().get_base_dir().path_join("Elevator Sim")
+	if not DirAccess.dir_exists_absolute(old):
+		return
+	for f: String in [CFG, SAVES.casa]:
+		var src := old.path_join(f.trim_prefix("user://"))
+		if not FileAccess.file_exists(f) and FileAccess.file_exists(src):
+			DirAccess.copy_absolute(src, ProjectSettings.globalize_path(f))
 
 func _ready() -> void:
+	_import_old()
 	get_tree().auto_accept_quit = false
 	_args()
 	_input_map()
@@ -46,32 +59,19 @@ func _ready() -> void:
 	menu.setup(self)
 	menu.show_loading("Preparazione", 0.0)
 	await get_tree().process_frame
-	sim = ElevatorSim.new()
-	world = World.new()
-	world.bake_mode = args.has("bake")
-	add_child(world)
-	world.progress.connect(func(s: String, f: float): menu.show_loading(s, f))
-	await world.build(sim)
-	if leaving:
-		return
-	player = Player.new()
-	add_child(player)
-	player.setup(world)
-	player.place(START)
-	player.damaged.connect(_on_hurt)
-	player.died.connect(_on_death)
-	player.stepped.connect(func(metal: bool): sfx.at(("mstep%d" % (randi() % 3)) if metal else ("step%d" % (randi() % 4)), player.global_position, -13.0))
-	hud = Hud.new()
-	add_child(hud)
-	hud.setup(self)
-	hud.visible = false
-	set_tool(0, true)
 	menu_cam = Camera3D.new()
 	menu_cam.fov = 52.0
 	menu_cam.near = 0.05
 	menu_cam.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
 	add_child(menu_cam)
-	apply_settings()
+	hud = Hud.new()
+	add_child(hud)
+	hud.setup(self)
+	hud.visible = false
+	var want: String = args.get("level", "casa" if args.has("bake") or _testing() else set_.level)
+	await _load_level(want if SAVES.has(want) else "casa")
+	if leaving:
+		return
 	if args.has("bake"):
 		_bake()
 		return
@@ -81,6 +81,69 @@ func _ready() -> void:
 		var h := Harness.new()
 		add_child(h)
 		h.run(self, args)
+
+## Costruisce un livello, dopo aver liberato del tutto quello precedente.
+func _load_level(id: String) -> void:
+	if level == id or busy:
+		return
+	busy = true
+	mode = M.LOADING
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	hud.visible = false
+	hud.close_card()
+	menu.show_loading("Preparazione", 0.0)
+	await get_tree().process_frame
+	if world:
+		_free_level()
+		for i in 3:
+			await get_tree().process_frame
+	if leaving:
+		return
+	level = id
+	set_.level = id
+	var s := LiftSim.new(Plant.by_id(id))
+	var w: World = Tower.new() if id == "torre" else World.new()
+	w.bake_mode = args.has("bake")
+	add_child(w)
+	w.progress.connect(func(txt: String, f: float): if not leaving: menu.show_loading(txt, f))
+	sim = s
+	world = w
+	await w.build(s)
+	if leaving:
+		return
+	if w is Tower:
+		w.glass_break = _glass_fx
+		w.streamed.connect(_missing_jumpers)
+	player = Player.new()
+	add_child(player)
+	player.setup(w)
+	player.place(w.spawn, w.spawn_yaw)
+	player.damaged.connect(_on_hurt)
+	player.died.connect(_on_death)
+	player.stepped.connect(func(metal: bool): sfx.at(("mstep%d" % (randi() % 3)) if metal else ("step%d" % (randi() % 4)), player.global_position, -13.0))
+	set_tool(0, true)
+	menu_cam.far = w.cam_far
+	menu_t = 0.0
+	demo_t = 3.0
+	last_state = -1
+	apply_settings()
+	busy = false
+
+func _free_level() -> void:
+	sfx.silence()
+	_clear_jumpers()
+	target = null
+	target_mesh = null
+	actions.clear()
+	for f in get_tree().get_nodes_in_group("effetti"):
+		f.queue_free()
+	player.queue_free()
+	world.release()
+	world.queue_free()
+	sim.board = null   # simulatore e scheda si tengono a vicenda
+	player = null
+	world = null
+	sim = null
 
 ## Uscita ordinata: prima si libera il livello, poi i materiali condivisi, infine il motore.
 func leave() -> void:
@@ -93,8 +156,8 @@ func leave() -> void:
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	if sfx:
 		sfx.silence()
-	if world and world.named.has("props"):
-		world.named["props"].free()   # modelli degli arredi, mai entrati in scena
+	if world:
+		world.release()
 	if sim:
 		sim.board = null   # simulatore e scheda si tengono a vicenda
 	for n in get_children():
@@ -190,7 +253,7 @@ func apply_settings() -> void:
 	e.ssil_enabled = gi == 2 and q >= 2
 	e.ssr_enabled = gi >= 1 and q >= 1
 	e.ssr_max_steps = 32 if gi < 2 else 80
-	e.volumetric_fog_enabled = q >= 3
+	e.volumetric_fog_enabled = q >= 3 and world.vol_fog
 	e.glow_enabled = true
 	R.environment_set_ssao_quality([0, 1, 1, 2][q], true, 0.5, 2, 50, 300)
 	R.environment_set_ssil_quality([0, 1, 1, 2][q], true, 0.5, 4, 50, 300)
@@ -198,7 +261,8 @@ func apply_settings() -> void:
 	R.environment_glow_set_use_bicubic_upscale(q >= 2)
 	R.voxel_gi_set_quality(R.VOXEL_GI_QUALITY_HIGH if gi == 2 else R.VOXEL_GI_QUALITY_LOW)
 	R.gi_set_use_half_resolution(true)
-	world.gi.visible = gi >= 1 and world.gi.data != null
+	if world.gi:
+		world.gi.visible = gi >= 1 and world.gi.data != null
 	if not _testing():
 		save_settings()
 
@@ -232,20 +296,33 @@ func to_menu() -> void:
 	menu_cam.make_current()
 	menu.show_main()
 
+## Avvia una partita nel livello scelto, caricandolo se serve.
+func start(id: String, saved: bool) -> void:
+	if busy:
+		return
+	await _load_level(id)
+	if leaving or level != id:
+		return
+	if saved: load_game()
+	else: new_game()
+
 func new_game() -> void:
 	_clear_jumpers()
 	sim.factory()
+	world.on_repair()
 	world.prev_y = sim.yc
 	for d in world.doors.values():
 		d.want = 0.0
-	for i in 6:
-		world.hall_on[i] = true
+	world.hall_on.fill(true)
 	player.health = 100.0
-	player.place(START, 0.0)
+	_start_pos()
 	set_tool(0, true)
 	_refresh_all()
 	_play()
-	hud.say("Benvenuto. L'ascensore è in servizio: chiamalo, oppure sali a piedi fino alla sala macchina.", Hud.AMBER)
+	if sim.pl.arcade:
+		hud.say("Benvenuto. Entra dalla porta a vetri sotto la pensilina: l'ascensore è in facciata, 50 piani fino al tetto.", Hud.AMBER)
+	else:
+		hud.say("Benvenuto. L'ascensore è in servizio: chiamalo, oppure sali a piedi fino alla sala macchina.", Hud.AMBER)
 	hud.say("F1 mostra i comandi. F apre la scheda del componente che guardi.", Hud.INK)
 
 func _play() -> void:
@@ -268,11 +345,33 @@ func pause() -> void:
 func resume() -> void:
 	_play()
 
+func _start_pos() -> void:
+	player.riding = false
+	world.stream(world.spawn, true)
+	player.place(world.spawn, world.spawn_yaw)
+
 func respawn() -> void:
 	player.health = 100.0
-	player.riding = false
-	player.place(START, 0.0)
+	if sim.fly:
+		repair_all()
+	_start_pos()
 	_play()
+
+## Ripara ogni guasto; se la cabina era in volo la rimette nel suo vano.
+func repair_all() -> void:
+	_clear_jumpers()
+	sim.repair_all()
+	world.on_repair()
+	world.prev_y = sim.yc
+	_refresh_all()
+
+## Dopo il decollo: si torna davanti all'edificio, di nuovo intero.
+func land() -> void:
+	repair_all()
+	_start_pos()
+	player.health = 100.0
+	hud.fade()
+	hud.say("Rieccoti a terra. L'edificio e l'ascensore sono di nuovo interi, con le regolazioni di serie.", Hud.AMBER)
 
 func _on_hurt(d: float, why: String) -> void:
 	sfx.flat("hurt", -4.0)
@@ -288,20 +387,36 @@ func _on_death(why: String) -> void:
 	hud.bar.visible = false
 	menu.show_dead(why)
 
-func has_save() -> bool:
-	return FileAccess.file_exists(SAVE)
+func has_save(id := "") -> bool:
+	return FileAccess.file_exists(SAVES[id if id != "" else level])
 
-func save_game() -> void:
+## Il livello salvato per ultimo, oppure "".
+func last_save() -> String:
+	var best := ""
+	var bt := -1
+	for id in SAVES:
+		if has_save(id):
+			var mt := FileAccess.get_modified_time(SAVES[id])
+			if mt > bt:
+				bt = mt
+				best = id
+	return best
+
+func save_game() -> bool:
+	if sim.fly:
+		hud.say("In volo non si può salvare.", Color(1, 0.6, 0.4))
+		return false
 	var d := {"sim": sim.save_state(), "p": [player.global_position.x, player.global_position.y, player.global_position.z, player.yaw, player.pitch, player.health, player.tool], "halls": world.hall_on, "v": 1}
-	var f := FileAccess.open(SAVE, FileAccess.WRITE)
+	var f := FileAccess.open(SAVES[level], FileAccess.WRITE)
 	if f == null:
 		hud.say("Salvataggio non riuscito: %s" % error_string(FileAccess.get_open_error()), Color(1, 0.4, 0.3))
-		return
+		return false
 	f.store_string(JSON.stringify(d))
 	hud.say("Partita salvata", Hud.AMBER)
+	return true
 
 func load_game() -> void:
-	var d = JSON.parse_string(FileAccess.get_file_as_string(SAVE)) if has_save() else null
+	var d = JSON.parse_string(FileAccess.get_file_as_string(SAVES[level])) if has_save() else null
 	if not _valid_save(d):
 		var msg := "Il salvataggio non è leggibile."
 		if mode == M.PLAY: hud.say(msg, Color(1, 0.4, 0.3))
@@ -309,12 +424,13 @@ func load_game() -> void:
 		return
 	_clear_jumpers()
 	sim.factory()
+	world.on_repair()
 	sim.load_state(d.sim)
-	for j in sim.jumpers:
-		_draw_jumper(j)
-	for i in 6:
+	for i in world.hall_on.size():
 		world.hall_on[i] = d.halls[i]
 	world.prev_y = sim.yc
+	world.stream(Vector3(d.p[0], d.p[1] + 1.6, d.p[2]), true)
+	_missing_jumpers()
 	player.health = d.p[5]
 	player.place(Vector3(d.p[0], d.p[1] + 0.03, d.p[2]), d.p[3], d.p[4])
 	set_tool(int(d.p[6]), true)
@@ -326,7 +442,7 @@ func _valid_save(d) -> bool:
 	if typeof(d) != TYPE_DICTIONARY or typeof(d.get("p")) != TYPE_ARRAY or typeof(d.get("halls")) != TYPE_ARRAY:
 		return false
 	return d.p.size() == 7 and d.p.all(func(v): return typeof(v) == TYPE_FLOAT) \
-		and d.halls.size() >= 6 and d.halls.all(func(v): return typeof(v) == TYPE_BOOL) and sim.valid_state(d.get("sim"))
+		and d.halls.size() >= sim.pl.floors and d.halls.all(func(v): return typeof(v) == TYPE_BOOL) and sim.valid_state(d.get("sim"))
 
 func _refresh_all() -> void:
 	for p in sim.order:
@@ -368,12 +484,13 @@ func _unhandled_input(e: InputEvent) -> void:
 			KEY_F1: menu.toggle_help()
 			KEY_F5: save_game()
 			KEY_F9: if has_save(): load_game()
+			KEY_R: if sim.fly: land()
 			KEY_H: hud.root.visible = not hud.root.visible
 
 func set_tool(i: int, quiet := false) -> void:
 	player.set_tool(i)
 	hud.set_tool(player.tool)
-	if player.tool != ElevatorSim.JUMP:
+	if player.tool != LiftSim.JUMP:
 		jump_from = ""
 	if not quiet:
 		sfx.flat("click", -20.0, 0.8)
@@ -386,18 +503,28 @@ func toggle_card() -> void:
 		hud.open_card(target)
 		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 
+## Spostamento immediato dal cartello "Vai al piano…".
+func go_to(f: int) -> void:
+	var q := world.goto_pos(f)
+	hud.close_card()
+	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+	world.stream(q[0] + Vector3(0, 1.6, 0), true)
+	player.place(q[0], q[1])
+	hud.fade()
+
 ## Azioni disponibili, comprese quelle solo di gioco.
 func actions_for(p: Part, tool: int) -> Array:
-	if p.kind in ["sdoor", "hswitch", "ladder"]:   # si usano con qualsiasi attrezzo in mano
+	if p.kind in ["sdoor", "hswitch", "ladder", "goto"]:   # si usano con qualsiasi attrezzo in mano
 		match p.kind:
 			"sdoor": return [["sdoor", "Chiudi" if world.doors[p.id].want > 0.5 else "Apri"]]
 			"hswitch": return [["hswitch", "Accendi / spegni le luci"]]
+			"goto": return [["goto", "Scegli la fermata"]]
 			"ladder": return [["pit_up", "Risali al piano terra"] if player.global_position.y < -0.6 else ["pit_dn", "Scendi in fossa"]]
 	var r := sim.tool_actions(p, tool)
-	if p.id == "HATCH" and p.has("open") and tool == ElevatorSim.HAND:
+	if p.id == "HATCH" and p.has("open") and tool == LiftSim.HAND:
 		r.push_front(["climb_dn", "Scendi in cabina"] if player.on_roof else ["climb_up", "Sali sul tetto"])
 	if r.is_empty() and p.kind == "button":
-		r = sim.tool_actions(p, ElevatorSim.HAND)
+		r = sim.tool_actions(p, LiftSim.HAND)
 	return r
 
 func use(i: int) -> void:
@@ -418,22 +545,26 @@ func do_action(p: Part, a: String) -> void:
 			sfx.at("tool", target_pos, -14.0, 0.5)
 			return
 		"hswitch":
-			var i := int(p.id.right(1))
+			var i := p.idx()
 			world.hall_on[i] = not world.hall_on[i]
 			sfx.at("switch", target_pos, -8.0)
 			return
+		"goto":
+			hud.open_floors()
+			Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+			return
 		"climb_up":
-			player.place(Vector3(0.15, sim.yc + 2.24, -0.22), player.yaw, player.pitch)
+			player.place(world.roof_pos(), player.yaw, player.pitch)
 			sfx.at("mstep0", player.global_position, -6.0)
 			return
 		"climb_dn":
-			player.place(Vector3(0.1, sim.yc + 0.05, 0.3), player.yaw, player.pitch)
+			player.place(world.cabin_pos(), player.yaw, player.pitch)
 			return
 		"pit_dn":
-			if sim.yc < 1.6:
+			if sim.yc < world.pit_clear:
 				hud.say("La cabina è troppo vicina: in fossa verresti schiacciato.", Color(1, 0.6, 0.4))
 				return
-			player.place(Vector3(-0.30, -1.37, 0.66), 0.0, 0.0)
+			player.place(world.pit_pos(), 0.0, 0.0)
 			sfx.at("mstep1", player.global_position, -6.0)
 			return
 		"pit_up":
@@ -484,9 +615,8 @@ func _jumper(p: Part) -> void:
 		jump_from = ""
 		hud.say("Ponticello annullato")
 		return
-	var a := world.anchor(jump_from)
-	var b := world.anchor(p.node)
-	if world.car.is_ancestor_of(a) != world.car.is_ancestor_of(b) or a.global_position.distance_to(b.global_position) > 2.6:
+	var ends := world.anchors(jump_from, p.node)
+	if ends.is_empty() or ends[0].global_position.distance_to(ends[1].global_position) > 2.6:
 		hud.say("Il ponticello è troppo corto per arrivare fin lì.", Color(1, 0.6, 0.4))
 		jump_from = ""
 		return
@@ -496,10 +626,11 @@ func _jumper(p: Part) -> void:
 	_draw_jumper(j)
 
 func _draw_jumper(j: Dictionary) -> void:
-	var a := world.anchor(j.a)
-	var b := world.anchor(j.b)
-	if a == null or b == null:
-		return
+	var ends := world.anchors(j.a, j.b)
+	if ends.is_empty() or ends[0].global_position.distance_to(ends[1].global_position) > 2.6:
+		return   # morsetti di un piano ora non in dettaglio: si disegna quando ci si arriva
+	var a: Node3D = ends[0]
+	var b: Node3D = ends[1]
 	var par: Node3D = world.car if world.car.is_ancestor_of(a) else world
 	var inv := par.global_transform.affine_inverse()
 	var na := inv.basis * a.global_basis.z.normalized()
@@ -512,6 +643,11 @@ func _draw_jumper(j: Dictionary) -> void:
 	m.material_override = Mats.color(Color(0.80, 0.03, 0.55), 0.35)
 	par.add_child(m)
 	jump_vis.append([j, m])
+
+func _missing_jumpers() -> void:
+	for j in sim.jumpers:
+		if not jump_vis.any(func(v): return v[0] == j):
+			_draw_jumper(j)
 
 func _clear_jumpers() -> void:
 	for v: Array in jump_vis:
@@ -531,6 +667,7 @@ func _physics_process(dt: float) -> void:
 		_hold()
 	sim.step(dt)
 	world.apply_state()
+	world.stream(menu_cam.global_position if mode == M.MENU else (Vector3(0, sim.yc + 1.6, 0) if player.riding else player.global_position + Vector3(0, 1.6, 0)))
 	if mode == M.PLAY:
 		player.tick(dt)
 	elif mode == M.MENU:
@@ -546,8 +683,8 @@ func _hold() -> void:
 		return
 	match actions[i][0]:
 		"press": sim.press(target.id, 0.12)
-		"wheel_up": sim.hand_force = 6500.0 * clampf(1.0 - sim.vm / 0.22, 0.0, 1.0)
-		"wheel_dn": sim.hand_force = -6500.0 * clampf(1.0 + sim.vm / 0.22, 0.0, 1.0)
+		"wheel_up": sim.hand_force = sim.pl.hand_n * clampf(1.0 - sim.vm / 0.22, 0.0, 1.0)
+		"wheel_dn": sim.hand_force = -sim.pl.hand_n * clampf(1.0 + sim.vm / 0.22, 0.0, 1.0)
 		"door_open": sim.hand_door = 1
 		"door_close": sim.hand_door = -1
 
@@ -562,8 +699,14 @@ func _target() -> void:
 	var h := sp.intersect_ray(q)
 	var p: Part = null
 	if not h.is_empty():
-		var w := sp.intersect_ray(PhysicsRayQueryParameters3D.create(a, b, World.L_WORLD))
-		if w.is_empty() or a.distance_to(h.position) < a.distance_to(w.position) + 0.075:
+		var ia := a
+		var ib := b
+		if sim.fly and player.riding:   # i solidi della cabina restano nel riferimento del vano
+			var inv := world.fly_xf().affine_inverse()
+			ia = inv * a
+			ib = inv * b
+		var w := sp.intersect_ray(PhysicsRayQueryParameters3D.create(ia, ib, World.L_WORLD))
+		if w.is_empty() or a.distance_to(h.position) < ia.distance_to(w.position) + 0.075:
 			p = h.collider.get_meta("part")
 			target_mesh = h.collider.get_meta("mesh")
 			target_pos = h.position
@@ -596,11 +739,12 @@ func _process(dt: float) -> void:
 		if mode == M.PLAY:
 			var hint := ""
 			if target:
-				if target.node != "" and player.tool == ElevatorSim.JUMP and jump_from != "":
+				if target.node != "" and player.tool == LiftSim.JUMP and jump_from != "":
 					hint = "(da %s)" % jump_from
-				hint += "F: scheda" if target.kind not in ["sdoor", "hswitch", "ladder"] else ""
+				hint += "F: scheda" if target.kind not in ["sdoor", "hswitch", "ladder", "goto"] else ""
 			hud.show_target(target, actions, hint)
-			if player.tool == ElevatorSim.METER:
+			hud.flight(sim, player)
+			if player.tool == LiftSim.METER:
 				var m := sim.meter()
 				player.lcd.text = "%.1f V~" % m.v if m.v >= 0.5 else ("0.0  BIP" if m.cont else "0.L")
 				hud.meter.text = "%s\nRosso %s   Nero %s" % ["%.1f V" % m.v if m.v >= 0.5 else ("0.0 V   continuità" if m.cont else "0.0 V   circuito aperto"), sim.probe_a.trim_suffix("~"), "terra" if sim.probe_b == "PE" else sim.probe_b.trim_suffix("~")]
@@ -615,25 +759,26 @@ func _menu_view(dt: float) -> void:
 	if demo_t < 0.0:
 		demo_t = randf_range(9.0, 16.0)
 		if sim.board.s == Board.S.IDLE:
-			sim.press("C%d" % (0 if sim.yc > 1.0 else randi_range(1, 3)), 0.3)
-	var k := sin(menu_t * 0.10)
-	menu_cam.look_at_from_position(Vector3(-0.9 + k * 0.5, 1.55, 5.2 - 0.3 * cos(menu_t * 0.07)), Vector3(-0.75 + k * 0.1, 1.32, 1.2))
+			sim.press("C%d" % (0 if sim.yc > 1.0 else randi_range(1, 3) if world.top < 10 else randi_range(12, 40)), 0.3)
+	var v := world.menu_view(menu_t)
+	menu_cam.look_at_from_position(v[0], v[1])
 
 func _loops(eye: Vector3) -> void:
-	var mp := World.MR + Vector3(0.44, 0.6, 0.6)
-	var fr := absf(sim.vm) / 1.047
-	var drv := clampf(sim.motor_i / 14.0, 0.0, 1.4) if sim.motor_i > 0.5 else 0.0
-	sfx.loop("motor", "motor", mp, clampf(fr * 0.55 + drv * 0.25, 0.0, 1.2), 0.25 + fr * 0.85, 3.2)
+	var mp := world.motor_pos()
+	var fr := absf(sim.vm) / sim.pl.v50
+	var drv := clampf(sim.motor_i / (sim.pl.i_nom * 1.17), 0.0, 1.4) if sim.motor_i > 0.5 else 0.0
+	var kv := 1.0 if sim.pl.gear else 5.0      # la torre corre cinque volte tanto: stessi suoni, altra scala
+	sfx.loop("motor", "motor" if sim.pl.gear else "gearless", mp, clampf(fr * 0.55 + drv * 0.25, 0.0, 1.2), clampf(0.25 + fr * 0.85, 0.05, 3.2), 3.2)
 	sfx.loop("buzz", "hum", mp, drv * 0.6 if fr < 0.05 else drv * 0.15, 1.0, 2.0)
-	sfx.loop("panel", "hum", World.PANEL_POS + Vector3(0, 1, 0.2), 0.10 if sim.net.volt("C1", "N") > 100.0 else 0.0, 1.0, 1.0)
+	sfx.loop("panel", "hum", world.panel_pos + Vector3(0, 1, 0.2), 0.10 if sim.net.volt("C1", "N") > 100.0 else 0.0, 1.0, 1.0)
 	var v := absf(sim.vc)
-	var cp := Vector3(0, sim.yc + 1.2, 0)
-	sfx.loop("ride", "ride", cp, clampf(v * 0.30, 0.0, 0.9), 0.7 + v * 0.12, 2.0)
-	sfx.loop("wind", "wind", cp, clampf((v - 2.0) * 0.12, 0.0, 1.4), 0.6 + v * 0.05, 5.0)
-	sfx.loop("fan", "fan", Vector3(-0.33, sim.yc + 2.2, 0.4), sim.glow("FAN") * 0.12, 1.0, 1.0)
-	sfx.loop("doors", "roll", Vector3(0, sim.yc + 2.1, 1.0), clampf(absf(sim.dv) * 0.55, 0.0, 0.6), 0.8 + absf(sim.dv) * 0.5, 2.0)
+	var cp := (world.fly_xf() * Vector3(0, sim.yc + 1.2, 0)) if sim.fly else Vector3(0, sim.yc + 1.2, 0)
+	sfx.loop("ride", "ride", cp, clampf(v / kv * 0.30, 0.0, 0.9) if not sim.fly else 0.0, clampf(0.7 + v / kv * 0.12, 0.05, 2.0), 2.0)
+	sfx.loop("wind", "wind", cp, clampf((v / kv - 2.0 / kv * 1.6) * 0.12 * kv * 0.6, 0.0, 1.4), clampf(0.6 + v / kv * 0.05, 0.3, 1.6), 5.0)
+	sfx.loop("fan", "fan", cp + Vector3(-0.33, 1.0, 0.4), sim.glow("FAN") * 0.12, 1.0, 1.0)
+	sfx.loop("doors", "roll", cp + Vector3(0, 0.9, 1.0), clampf(absf(sim.dv) * 0.55, 0.0, 0.6), 0.8 + absf(sim.dv) * 0.5, 2.0)
 	sfx.loop("bell", "bell", cp + Vector3(0, 1.1, 0), 0.7 if sim.alarm() else 0.0, 1.0, 5.0)
-	var out := eye.y > 19.9 and eye.z > 2.8 or absf(eye.x - 1.0) > 7.2 or eye.z > 8.3
+	var out := world.outside(eye)
 	sfx.loop("outside", "outside", eye + Vector3(0, 2, 0), 0.5 if out else 0.05, 1.0, 6.0)
 	sfx.loop("room", "ambient", eye + Vector3(0, 1, 0), 0.0 if out else 0.16, 1.0, 6.0)
 	if last_state != sim.board.s:
@@ -649,7 +794,7 @@ func part_pos(id: String) -> Vector3:
 					var v: PackedVector3Array = mi.mesh.surface_get_arrays(0)[Mesh.ARRAY_VERTEX]
 					return mi.to_global(v[v.size() / 2])
 				return mi.to_global(mi.mesh.get_aabb().get_center())
-	return World.PANEL_POS + Vector3(0, 1, 0.1)
+	return world.part_place(sim.P(id)) if sim.parts.has(id) else world.panel_pos
 
 func _events() -> void:
 	if sim.events.is_empty():
@@ -672,6 +817,16 @@ func _events() -> void:
 				sparks(pos)
 				all = true
 			"smoke": smoke(pos)
+			"launch":
+				world.on_launch(e.val)
+				_launch_fx()
+				if player.riding and player.on_roof:
+					player.hurt(500.0, "Schiacciato contro il tetto a %d km/h" % int(e.val * 3.6))
+				elif player.riding:
+					player.shake = 1.0
+				elif player.global_position.distance_to(world.mr) < 7.0:
+					player.hurt(500.0, "Travolto dalla cabina in decollo")
+				all = true
 			"rope":
 				sfx.at("rope", pos, 4.0)
 				sfx.at("rope", Vector3(0, sim.yc + 2.8, 0.1), 0.0, 0.8)
@@ -725,6 +880,7 @@ func sparks(pos: Vector3) -> void:
 	q.material = Mats.color(Color(1.0, 0.62, 0.20), 0.5, 0.0, 14.0)
 	p.draw_pass_1 = q
 	p.position = pos
+	p.add_to_group("effetti")
 	add_child(p)
 	p.emitting = true
 	var l := OmniLight3D.new()
@@ -737,7 +893,7 @@ func sparks(pos: Vector3) -> void:
 	tw.tween_interval(1.0)
 	tw.tween_callback(p.queue_free)
 
-func smoke(pos: Vector3) -> void:
+func smoke(pos: Vector3) -> GPUParticles3D:
 	var p := GPUParticles3D.new()
 	p.one_shot = true
 	p.amount = 40
@@ -779,9 +935,68 @@ func smoke(pos: Vector3) -> void:
 	q.material = sm
 	p.draw_pass_1 = q
 	p.position = pos
+	p.add_to_group("effetti")
 	add_child(p)
 	p.emitting = true
-	get_tree().create_timer(5.5).timeout.connect(p.queue_free)
+	var tw := p.create_tween()
+	tw.tween_interval(5.5)
+	tw.tween_callback(p.queue_free)
+	return p
+
+## Decollo: boato, colonna di polvere e scintille dove stava la sala macchina.
+func _launch_fx() -> void:
+	var at := world.mr
+	var d := player.cam.global_position.distance_to(at)
+	sfx.flat("boom", clampf(4.0 - d * 0.03, -10.0, 4.0))
+	sfx.at("crash", at, 8.0, 0.7)
+	sfx.at("glass", at, 4.0, 0.8)
+	for i in 5:
+		var s := smoke(at + Vector3(randf_range(-2.5, 2.5), randf_range(-1, 2.0), randf_range(-1.5, 4.0)))
+		s.amount = 60
+		s.lifetime = 5.0
+		s.scale = Vector3.ONE
+		var pm: ParticleProcessMaterial = s.process_material
+		pm.emission_sphere_radius = 2.2
+		pm.initial_velocity_min = 2.0
+		pm.initial_velocity_max = 15.0
+		pm.spread = 75.0
+		pm.damping_min = 3.0
+		pm.damping_max = 6.0
+		pm.scale_min = 6.0
+		pm.scale_max = 18.0
+	for i in 6:
+		sparks(at + Vector3(randf_range(-2, 2), randf_range(0, 2.5), randf_range(-1, 3)))
+
+func _glass_fx(pos: Vector3) -> void:
+	sfx.at("glass", pos, 0.0)
+	var p := GPUParticles3D.new()
+	p.one_shot = true
+	p.amount = 160
+	p.lifetime = 1.6
+	p.explosiveness = 0.97
+	var m := ParticleProcessMaterial.new()
+	m.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_BOX
+	m.emission_box_extents = Vector3(0.9, 1.0, 0.1)
+	m.spread = 180.0
+	m.initial_velocity_min = 0.3
+	m.initial_velocity_max = 2.4
+	m.angular_velocity_min = -400.0
+	m.angular_velocity_max = 400.0
+	m.gravity = Vector3(0, -9.8, 0)
+	m.scale_min = 0.3
+	m.scale_max = 1.6
+	p.process_material = m
+	var q := PrismMesh.new()
+	q.size = Vector3(0.035, 0.05, 0.004)
+	q.material = Mats.color(Color(0.80, 0.92, 0.94), 0.08, 0.1)
+	p.draw_pass_1 = q
+	p.position = pos
+	p.add_to_group("effetti")
+	add_child(p)
+	p.emitting = true
+	var tw := p.create_tween()
+	tw.tween_interval(2.2)
+	tw.tween_callback(p.queue_free)
 
 # ------------------------------------------------------------------ calcolo della luce indiretta (solo in sviluppo)
 

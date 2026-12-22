@@ -17,6 +17,7 @@ var pol: Array[int] = []
 var base := true
 var vmax := 0.0
 var rated := 0.0
+var imax := 70.0      # corrente oltre la quale un filo scalda
 var heat := 0.0
 var node := ""
 
@@ -45,3 +46,10 @@ func pristine() -> bool:
 		if (v is float or v is int) and absf(v) > 0.3:
 			return false
 	return true
+
+## Numero in coda all'identificativo: LDOOR12 -> 12.
+func idx() -> int:
+	var i := id.length()
+	while i > 0 and id.unicode_at(i - 1) in range(48, 58):
+		i -= 1
+	return int(id.substr(i))

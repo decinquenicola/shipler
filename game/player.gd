@@ -4,7 +4,7 @@ extends CharacterBody3D
 const STAND := 1.76
 const CROUCH := 1.02
 var world: World
-var sim: ElevatorSim
+var sim: LiftSim
 var cam: Camera3D
 var shape: CollisionShape3D
 var cap: CapsuleShape3D
@@ -54,7 +54,7 @@ func setup(w: World) -> void:
 	cam.top_level = true
 	cam.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
 	cam.near = 0.03
-	cam.far = 220.0
+	cam.far = world.cam_far
 	cam.fov = 75.0
 	add_child(cam)
 	torch = SpotLight3D.new()
@@ -92,6 +92,8 @@ func look(rel: Vector2, sens: float) -> void:
 	pitch = clampf(pitch - rel.y * sens, -1.52, 1.52)
 
 func place(p: Vector3, y := 0.0, x := 0.0) -> void:
+	riding = false      # lo ricalcola il prossimo tick: qui non si segue piu' la cabina di prima
+	on_roof = false
 	global_position = p
 	velocity = Vector3.ZERO
 	yaw = y
@@ -113,14 +115,21 @@ func eye() -> Vector3:
 	return cam.global_position
 
 func in_shaft() -> bool:
-	return absf(global_position.x) < 0.95 and absf(global_position.z) < 1.08 and global_position.y < 19.6
+	return world.in_well(global_position)
 
 func _update_ride() -> void:
+	if sim.fly and not riding:   # chi e' rimasto a terra, o e' caduto, non puo' piu' risalire
+		on_roof = false
+		return
 	var r := global_position - Vector3(0, sim.yc, 0)
-	var ins := absf(r.x) < 0.56 and r.z > -0.52 and r.z < 0.975 and r.y > -0.35 and r.y < 2.0
-	var top := absf(r.x) < 0.70 and r.z > -0.62 and r.z < 1.0 and r.y >= 2.0 and r.y < 3.4
+	var ins := absf(r.x) < world.car_x and r.z > world.car_z.x and r.z < world.car_z.y and r.y > -0.35 and r.y < world.car_h
+	var top := absf(r.x) < world.car_x + 0.14 and r.z > world.car_z.x - 0.10 and r.z < world.car_z.y + 0.025 and r.y >= world.car_h and r.y < world.car_h + 1.4
 	var now := ins or top
 	on_roof = top
+	if riding and not now and sim.fly:   # fuori dalla cabina in volo: si passa dal suo riferimento a quello del mondo
+		global_position = world.fly_xf() * global_position
+		yaw = wrapf(yaw + sim.fly_rot.y, -PI, PI)
+		reset_physics_interpolation()
 	if now != riding:
 		velocity.y += -sim.vc if now else sim.vc
 		riding = now
@@ -128,23 +137,24 @@ func _update_ride() -> void:
 func tick(dt: float) -> void:
 	var acc := (sim.vc - prev_vc) / dt
 	prev_vc = sim.vc
+	if riding:
+		global_position.y += world.car_dy
 	_update_ride()
 	sim.player_load = 80.0 if riding else 0.0
 	var g := 9.81
 	if riding:
-		global_position.y += world.car_dy
 		g += clampf(acc, -9.81, 60.0)
-	sim.door_blocked = absf(global_position.x) < 0.62 and global_position.z > 0.74 and global_position.z < 1.18 and absf(global_position.y - sim.yc) < 1.2
+	sim.door_blocked = not sim.fly and absf(global_position.x) < world.door_w and global_position.z > 0.74 and global_position.z < 1.18 and absf(global_position.y - sim.yc) < 1.2
 	if frozen:
 		return
 	# altezza e spazio sopra la testa
 	var head := 99.0
 	if in_shaft():
 		if on_roof or global_position.y > sim.yc + 1.9:
-			head = 19.8 - global_position.y
+			head = world.head_y - global_position.y
 		elif not riding and global_position.y < sim.yc - 0.3:
 			head = sim.yc - 0.32 - global_position.y
-	if head < 0.80:
+	if head < 0.80 and not sim.fly:
 		hurt(400.0 * dt + 2.0, "Schiacciato nel vano corsa")
 	var want := CROUCH if Input.is_action_pressed("crouch") or head < STAND + 0.04 else STAND
 	if want > height and test_move(global_transform, Vector3(0, minf(want - height, 0.12), 0)):
@@ -199,12 +209,17 @@ func frame(dt: float) -> void:
 	swing = move_toward(swing, 0.0, dt * 4.0)
 	if riding:
 		var rough := 3.0 if sim.P("SHOES").has("broken") else 1.0
-		shake = maxf(shake, clampf(absf(sim.vc) * 0.012 * rough + maxf(0.0, absf(sim.vc) - 2.0) * 0.03, 0.0, 0.5))
+		var free := maxf(0.0, absf(sim.vc) - 2.0 * sim.pl.v50) * 0.03
+		if sim.fly: free = 0.55 * exp(-sim.fly_t * 0.30)
+		shake = maxf(shake, clampf(minf(absf(sim.vc), 5.0) * 0.012 * rough * (0.0 if sim.fly else 1.0) + free, 0.0, 0.55))
 		if sim.sg_on and absf(sim.vc) > 0.1:
 			shake = maxf(shake, 0.6)
 	var s := shake * shake * 0.05
 	var b := Vector3(cos(bob) * 0.012, absf(sin(bob)) * 0.018, 0) if height > 1.5 else Vector3.ZERO
 	cam.global_position = p + Vector3(0, height - 0.12, 0) + Basis(Vector3.UP, yaw) * b + Vector3(randf_range(-s, s), randf_range(-s, s), randf_range(-s, s))
 	cam.global_basis = Basis.from_euler(Vector3(pitch, yaw, 0))
+	if sim.fly and riding:   # la vista segue l'inclinazione della cabina in volo
+		var o := world.car_body.get_global_transform_interpolated().origin
+		cam.global_transform = world.car.get_global_transform_interpolated() * Transform3D(Basis.IDENTITY, -o) * cam.global_transform
 	holder.position = Vector3(cos(bob) * 0.004, -absf(sin(bob)) * 0.005 - sin(swing * PI) * 0.05, 0)
 	holder.rotation.x = -sin(swing * PI) * 0.35

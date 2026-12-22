@@ -9,14 +9,34 @@ const L_BODY := 4
 const V_SHELL := 1     # involucro dell'edificio
 const V_DOOR := 2      # porte di piano
 const V_LIFT := 4      # cabina, vano, sala macchina
-const MR := Vector3(0, 20, 0)          # origine sala macchina
-const PANEL_POS := Vector3(2.35, 20, -1.9)
-const FY := ElevatorSim.FLOOR_Y
+var mr := Vector3(0, 20, 0)          # origine sala macchina
+var panel_pos := Vector3(2.35, 20, -1.9)
+var panel_rot := 0.0
+var fy: Array[float] = []
+var top := 0                         # indice dell'ultimo piano
+# Misure che cambiano da un edificio all'altro
+var car_x := 0.56          # mezza larghezza utile della cabina
+var car_z := Vector2(-0.52, 0.975)
+var car_h := 2.0
+var door_w := 0.62         # mezza larghezza della zona fra le porte
+var head_y := 19.8         # intradosso della soletta sopra il vano
+var cab_z := -0.42
+var vol_fog := true
+var cam_far := 220.0
+var pit_clear := 1.6       # sotto questa quota della cabina non si scende in fossa
+var lcov_org := Vector3(0.72, 1.10, 1.314)
+var ccov_org := Vector3(0.546, 1.25, 0.5)
+var ccov_piv := 0.113
+var bolt_y := 0.398
+var door_ang := {"N_entrydoor": -1.75, "N_mrdoor": -1.56}
+var spawn := Vector3(0.4, 0.05, 6.8)
+var spawn_yaw := 0.0
+var fill_max := 1.0        # quanto la luce del sole entra dal vano
 
-var sim: ElevatorSim
+var sim: LiftSim
 var car: Node3D
 var cw: Node3D
-var car_body: AnimatableBody3D
+var car_body: StaticBody3D       # statico e spostato a ogni tick: un corpo cinematico resterebbe indietro di un passo
 var car_shapes := {}
 var land_bodies: Array = []
 var nodes := {}          # id componente -> Array[MeshInstance3D]
@@ -25,7 +45,7 @@ var terms := {}          # nodo elettrico -> Part morsetto
 var wires := {}          # id filo -> Array[Dictionary]
 var extra := {}          # parti solo di gioco (porte, interruttori, scalette)
 var doors := {}          # nome -> {node, open, ang, body}
-var hall_on: Array[bool] = [true, true, true, true, true, true]
+var hall_on: Array[bool] = []
 var hall_lights: Array = []
 var stair_lights: Array = []
 var shaft_lights: Array = []
@@ -47,6 +67,7 @@ var weights: Array = []
 var leds := {}
 var mats_lamp := {}
 var _st := {}
+var _shapes := {}
 var bake_mode := false
 var overlay_hover: StandardMaterial3D
 var overlay_burn: StandardMaterial3D
@@ -60,8 +81,12 @@ signal progress(txt: String, f: float)
 
 # ------------------------------------------------------------------ costruzione
 
-func build(s: ElevatorSim) -> void:
+func build(s: LiftSim) -> void:
 	sim = s
+	fy = s.pl.fy
+	top = s.pl.floors - 1
+	hall_on.resize(s.pl.floors)
+	hall_on.fill(true)
 	_materials()
 	await _tick("Edificio", 0.05)
 	_building()
@@ -154,18 +179,18 @@ func _building() -> void:
 	# corpi solidi in sala macchina
 	var solo := _static_body(self, "SoloGiocatore")   # ferma il giocatore ma non lo sguardo
 	solo.collision_layer = L_BODY
-	add_box(solo, MR + Vector3(-0.45, 0, -1.1), MR + Vector3(0.72, 1.1, 0.95))
-	add_box(solo, MR + Vector3(-0.92, 0, -0.60), MR + Vector3(-0.68, 0.6, -0.20))
-	add_box(body, PANEL_POS + Vector3(-0.56, 0, 0), PANEL_POS + Vector3(0.56, 1.95, 0.02))
-	add_box(body, PANEL_POS + Vector3(-0.56, 0, 0), PANEL_POS + Vector3(-0.54, 1.95, 0.32))
-	add_box(body, PANEL_POS + Vector3(0.54, 0, 0), PANEL_POS + Vector3(0.56, 1.95, 0.32))
-	add_box(body, PANEL_POS + Vector3(-0.56, 0, 0), PANEL_POS + Vector3(0.56, 0.1, 0.32))
+	add_box(solo, mr + Vector3(-0.45, 0, -1.1), mr + Vector3(0.72, 1.1, 0.95))
+	add_box(solo, mr + Vector3(-0.92, 0, -0.60), mr + Vector3(-0.68, 0.6, -0.20))
+	add_box(body, panel_pos + Vector3(-0.56, 0, 0), panel_pos + Vector3(0.56, 1.95, 0.02))
+	add_box(body, panel_pos + Vector3(-0.56, 0, 0), panel_pos + Vector3(-0.54, 1.95, 0.32))
+	add_box(body, panel_pos + Vector3(0.54, 0, 0), panel_pos + Vector3(0.56, 1.95, 0.32))
+	add_box(body, panel_pos + Vector3(-0.56, 0, 0), panel_pos + Vector3(0.56, 0.1, 0.32))
 	# occlusori: solai e nucleo
 	for i in 6:
-		_occ(Vector3(1, FY[i] - 0.11, 4.65), Vector3(13.8, 0.14, 6.6))
-		_occ(Vector3(4.6, FY[i] - 0.11, -1.55), Vector3(6.6, 0.14, 5.4))
-		_occ(Vector3(-1.05, FY[i] + 1.6, 0), Vector3(0.12, 3.1, 2.2))
-		_occ(Vector3(1.05, FY[i] + 1.6, 0), Vector3(0.12, 3.1, 2.2))
+		_occ(Vector3(1, fy[i] - 0.11, 4.65), Vector3(13.8, 0.14, 6.6))
+		_occ(Vector3(4.6, fy[i] - 0.11, -1.55), Vector3(6.6, 0.14, 5.4))
+		_occ(Vector3(-1.05, fy[i] + 1.6, 0), Vector3(0.12, 3.1, 2.2))
+		_occ(Vector3(1.05, fy[i] + 1.6, 0), Vector3(0.12, 3.1, 2.2))
 	_occ(Vector3(0, 9, -1.2), Vector3(1.9, 20, 0.12))
 	_occ(Vector3(-3.7, 9.5, -1.6), Vector3(0.12, 19, 5.2))
 	_occ(Vector3(3.5, 19.9, 5.4), Vector3(9, 0.12, 5))
@@ -177,13 +202,13 @@ func _building() -> void:
 	Mats.dress(pr, false)
 	named["props"] = pr
 	for i in 6:
-		_put("radiator", Vector3(3.5, FY[i], 7.9) if i else Vector3(6.2, FY[i], 7.9), PI)
-		_put("radiator", Vector3(7.93, FY[i], 1.5), -PI / 2)
-		_put("extinguisher", Vector3(-1.35, FY[i] + 0.75, 1.42), 0.0)
-		var sw := _put("wall_switch", Vector3(-1.32, FY[i] + 1.1, 1.306), -PI / 2)
-		_extra("HL%d" % i, "hswitch", "Interruttore luci piano " + ElevatorSim.FLOOR_NAME[i], "Accende e spegne le luci del piano. Non dipende dal quadro ascensore.", sw)
+		_put("radiator", Vector3(3.5, fy[i], 7.9) if i else Vector3(6.2, fy[i], 7.9), PI)
+		_put("radiator", Vector3(7.93, fy[i], 1.5), -PI / 2)
+		_put("extinguisher", Vector3(-1.35, fy[i] + 0.75, 1.42), 0.0)
+		var sw := _put("wall_switch", Vector3(-1.32, fy[i] + 1.1, 1.306), -PI / 2)
+		_extra("HL%d" % i, "hswitch", "Interruttore luci piano " + sim.pl.names[i], "Accende e spegne le luci del piano. Non dipende dal quadro ascensore.", sw)
 	_put("boxes", Vector3(6.6, 0, -3.2), 0.4); _put("boxes", Vector3(-5.2, 6.4, 2.4), 1.2); _put("bucket", Vector3(5.6, 0, -3.5), 0.0)
-	_put("bucket", Vector3(6.9, 9.6, 6.6), 0.7); _put("boxes", Vector3(7.0, 12.8, -3.4), 2.0); _put("bucket", MR + Vector3(3.1, 0, 2.2), 0.3)
+	_put("bucket", Vector3(6.9, 9.6, 6.6), 0.7); _put("boxes", Vector3(7.0, 12.8, -3.4), 2.0); _put("bucket", mr + Vector3(3.1, 0, 2.2), 0.3)
 
 func _put(n: String, pos: Vector3, ry: float, parent: Node = self) -> MeshInstance3D:
 	var o: MeshInstance3D = (named["prop_" + n] as MeshInstance3D).duplicate()
@@ -209,7 +234,7 @@ func _swing_door(n: String, mi: MeshInstance3D) -> void:
 	mi.add_child(b)
 	var ab := mi.mesh.get_aabb()
 	add_box(b, ab.position, ab.end)
-	doors[n] = {"node": mi, "open": 0.0, "want": 0.0, "ang": -1.75 if n == "N_entrydoor" else -1.56}
+	doors[n] = {"node": mi, "open": 0.0, "want": 0.0, "ang": door_ang[n]}
 	_extra(n, "sdoor", "Porta d'ingresso" if n == "N_entrydoor" else "Porta sala macchina", "Apri o chiudi.", mi)
 
 func _extra(id: String, kind: String, name_: String, desc: String, mi: MeshInstance3D) -> Part:
@@ -221,6 +246,15 @@ func _extra(id: String, kind: String, name_: String, desc: String, mi: MeshInsta
 	extra[id] = p
 	pick(mi, p)
 	return p
+
+## Forma di collisione di una mesh: la stessa mesh ripetuta usa una forma sola.
+func trishape(m: Mesh, both := false) -> ConcavePolygonShape3D:
+	var k := [m, both]
+	if not _shapes.has(k):
+		var c := m.create_trimesh_shape()
+		c.backface_collision = both
+		_shapes[k] = c
+	return _shapes[k]
 
 ## Rende selezionabile una mesh.
 func pick(mi: MeshInstance3D, p: Part, grow := 0.004) -> void:
@@ -238,8 +272,7 @@ func pick(mi: MeshInstance3D, p: Part, grow := 0.004) -> void:
 		c.shape = box_shape(ab.size + Vector3.ONE * grow * 2.0)
 		c.position = ab.get_center()
 	else:
-		c.shape = mi.mesh.create_trimesh_shape()
-		(c.shape as ConcavePolygonShape3D).backface_collision = true
+		c.shape = trishape(mi.mesh, true)
 	a.add_child(c)
 	mi.add_child(a)
 	if not nodes.has(p.id):
@@ -259,7 +292,7 @@ func register(root: Node, idx := -1) -> void:
 			var id := n.substr(3).get_slice("___", 0)
 			if idx >= 0:
 				id = id.replace("#", str(idx))
-			if id in ["BD0", "BU5"]:   # agli estremi c'e' un solo pulsante
+			if id in ["BD0", "BU%d" % top] and idx in [0, top]:   # agli estremi c'e' un solo pulsante
 				mi.queue_free()
 				continue
 			if not sim.parts.has(id):
@@ -312,8 +345,7 @@ func _car() -> void:
 	register(car)
 	for n in ["P__C0", "P__C1", "P__C2", "P__C3", "P__C4", "P__C5", "P__CDO", "P__CDC", "P__CAL"]:
 		_reparent(named[n], named["P__CCOV"])
-	car_body = AnimatableBody3D.new()
-	car_body.sync_to_physics = false
+	car_body = StaticBody3D.new()
 	car_body.collision_layer = L_WORLD
 	car_body.collision_mask = 0
 	car.add_child(car_body)
@@ -351,7 +383,7 @@ func _car() -> void:
 func _doors() -> void:
 	for i in 6:
 		var r := _load("doors")
-		r.position.y = FY[i]
+		r.position.y = fy[i]
 		add_child(r)
 		Mats.dress(r, false)
 		register(r, i)
@@ -363,7 +395,7 @@ func _doors() -> void:
 		b.sync_to_physics = false
 		b.collision_layer = L_WORLD
 		b.collision_mask = 0
-		b.position.y = FY[i]
+		b.position.y = fy[i]
 		add_child(b)
 		var a := add_box(b, Vector3(-0.42, 0, 1.045), Vector3(0, 2.1, 1.075))
 		var c := add_box(b, Vector3(0, 0, 1.045), Vector3(0.42, 2.1, 1.075))
@@ -372,14 +404,15 @@ func _doors() -> void:
 
 func _machine() -> void:
 	var r := _load("machine")
-	r.position = MR
+	r.position = mr
 	add_child(r)
 	Mats.dress(r, false)
 	register(r)
 
 func _panel() -> void:
 	var r := _load("panel")
-	r.position = PANEL_POS
+	r.position = panel_pos
+	r.rotation.y = panel_rot
 	add_child(r)
 	Mats.dress(r, false)
 	register(r)
@@ -430,27 +463,31 @@ func _signs() -> void:
 	pl.reparent(named["P__CCOV"], true)
 	for i in 6:
 		var b: Node3D = named["P__C%d" % i]
-		text(b, ElevatorSim.FLOOR_NAME[i], Vector3(-0.0086, 0, 0), 0.018, Color(0.03, 0.03, 0.03), false, Vector3(0, -PI / 2, 0))
-		labels["h%d" % i] = text(self, "", Vector3(0, FY[i] + 2.30, 1.3445), 0.048, amber, true)
+		text(b, sim.pl.names[i], Vector3(-0.0086, 0, 0), 0.018, Color(0.03, 0.03, 0.03), false, Vector3(0, -PI / 2, 0))
+		labels["h%d" % i] = text(self, "", Vector3(0, fy[i] + 2.30, 1.3445), 0.048, amber, true)
 		labels["l%d" % i] = text(named["P__LCOV%d" % i], "", Vector3(0, 0.085, 0.0050), 0.020, amber, true)
-		text(self, "Shipler", Vector3(0.33, FY[i] + 2.115, 1.3265), 0.022, Color(0.10, 0.10, 0.11))
-		text(self, ElevatorSim.FLOOR_NAME[i], Vector3(-0.83, FY[i] + 1.62, 1.3015), 0.34, Color(0.10, 0.12, 0.15) if i else Color(0.80, 0.80, 0.78))
-		text(self, "PIANO TERRA" if i == 0 else "PIANO %d" % i, Vector3(-0.83, FY[i] + 1.36, 1.3015), 0.045, Color(0.10, 0.12, 0.15) if i else Color(0.80, 0.80, 0.78))
-		text(self, ("T" if i == 0 else str(i)), Vector3(-3.598, FY[i] + 1.7, 0.65), 0.4, Color(0.25, 0.30, 0.36), false, Vector3(0, PI / 2, 0))
+		text(self, "Shipler", Vector3(0.33, fy[i] + 2.115, 1.3265), 0.022, Color(0.10, 0.10, 0.11))
+		text(self, sim.pl.names[i], Vector3(-0.83, fy[i] + 1.62, 1.3015), 0.34, Color(0.10, 0.12, 0.15) if i else Color(0.80, 0.80, 0.78))
+		text(self, "PIANO TERRA" if i == 0 else "PIANO %d" % i, Vector3(-0.83, fy[i] + 1.36, 1.3015), 0.045, Color(0.10, 0.12, 0.15) if i else Color(0.80, 0.80, 0.78))
+		text(self, ("T" if i == 0 else str(i)), Vector3(-3.598, fy[i] + 1.7, 0.65), 0.4, Color(0.25, 0.30, 0.36), false, Vector3(0, PI / 2, 0))
 		for k in ["BU", "BD"]:
 			if named.has("P__%s%d" % [k, i]):
 				text(named["P__%s%d" % [k, i]], "▲" if k == "BU" else "▼", Vector3(0, 0, 0.0075), 0.014, Color(0.03, 0.03, 0.03))
 	for k: Array in [["CDO", "◄►"], ["CDC", "►◄"], ["CAL", "ALLARME"]]:
 		text(named["P__" + k[0]], k[1], Vector3(-0.0086, 0, 0), 0.012 if k[0] != "CAL" else 0.005, Color(0.03, 0.03, 0.03), false, Vector3(0, -PI / 2, 0))
+	_panel_signs()
+	text(named["nameplate"], "Shipler  SV-39\n630 kg  1,0 m/s  i=39", Vector3(0, 0, 0.0018), 0.008, Color(0.05, 0.05, 0.05))
+	text(named["P__MOTOR"], "MOT 3~ 5,5 kW\n400V 12A 1440/min", Vector3(0, 0.0, -0.22), 0.012, Color(0.9, 0.9, 0.9), false, Vector3(0, PI, 0))
+	text(self, "SALA MACCHINA\nVietato l'accesso", mr + Vector3(-1.13, 1.78, 0.68), 0.035, Color(0.05, 0.05, 0.05), false, Vector3(0, -PI / 2, 0)).reparent(doors["N_mrdoor"].node, true)
+
+## Scritte del quadro e delle pulsantiere di servizio, uguali in tutti gli impianti.
+func _panel_signs() -> void:
 	labels.lcd = text(named["mk_lcd"], "", Vector3(0, 0.0, 0.001), 0.0088, Color(0.35, 1.6, 0.75), true)
 	labels.vf = text(named["mk_vf"], "", Vector3(0, 0, 0.001), 0.012, Color(0.35, 1.6, 0.75), true)
 	var pd: Node3D = named["P__PDOOR"]
 	text(pd, "Shipler", Vector3(0.56, 1.665, 0.0205), 0.034, Color(0.06, 0.16, 0.32))
 	text(pd, "QUADRO DI MANOVRA  400 V", Vector3(0.56, 1.60, 0.0185), 0.015, Color(0.08, 0.08, 0.08))
 	text(pd, "⚡", Vector3(0.28, 1.55, 0.0195), 0.10, Color(0.03, 0.03, 0.03))
-	text(named["nameplate"], "Shipler  SV-39\n630 kg  1,0 m/s  i=39", Vector3(0, 0, 0.0018), 0.008, Color(0.05, 0.05, 0.05))
-	text(named["P__MOTOR"], "MOT 3~ 5,5 kW\n400V 12A 1440/min", Vector3(0, 0.0, -0.22), 0.012, Color(0.9, 0.9, 0.9), false, Vector3(0, PI, 0))
-	text(self, "SALA MACCHINA\nVietato l'accesso", MR + Vector3(-1.13, 1.78, 0.68), 0.035, Color(0.05, 0.05, 0.05), false, Vector3(0, -PI / 2, 0)).reparent(doors["N_mrdoor"].node, true)
 	for id in ["QS", "F1", "FC", "FL", "F110", "F24", "SWC", "SWS", "T1", "PSU"]:
 		text(named["P__" + id], id, Vector3(0, -0.0505, 0.034), 0.0085, Color(0.05, 0.05, 0.05)).visibility_range_end = 3.0
 	for k: Array in [["JREC", "ISP", 0.036], ["BRU", "SU", 0.030], ["BRD_", "GIÙ", -0.030], ["JHC", "STOP", 0.036]]:
@@ -519,7 +556,7 @@ func add_wire(id: String, parent: Node3D, pts: PackedVector3Array, r := 0.0022, 
 	a.mesh = tube(pts, r)
 	a.material_override = mat
 	parent.add_child(a)
-	pick(a, p, 0.0035)
+	_pick_wire(a, p, pts, r)
 	var cut := MeshInstance3D.new()
 	var n := pts.size()
 	var half := int(n * 0.45)
@@ -532,7 +569,7 @@ func add_wire(id: String, parent: Node3D, pts: PackedVector3Array, r := 0.0022, 
 	cut.mesh = am
 	cut.material_override = mat
 	parent.add_child(cut)
-	pick(cut, p, 0.0035)
+	_pick_wire(cut, p, pts, r)
 	var off := MeshInstance3D.new()
 	var po := pts.duplicate()
 	for i in n:
@@ -541,7 +578,7 @@ func add_wire(id: String, parent: Node3D, pts: PackedVector3Array, r := 0.0022, 
 	off.mesh = tube(po, r)
 	off.material_override = mat
 	parent.add_child(off)
-	pick(off, p, 0.0035)
+	_pick_wire(off, p, pts, r)
 	for m in [a, cut, off]:
 		m.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
 		m.layers = V_LIFT
@@ -550,6 +587,29 @@ func add_wire(id: String, parent: Node3D, pts: PackedVector3Array, r := 0.0022, 
 	if not wires.has(id):
 		wires[id] = []
 	wires[id].append([a, cut, off])
+
+## I fili corti si prendono con una scatola; quelli lunghi e curvi con una catena di scatolette lungo il percorso.
+func _pick_wire(mi: MeshInstance3D, p: Part, pts: PackedVector3Array, r: float) -> void:
+	pick(mi, p, 0.0035)
+	var sz := mi.mesh.get_aabb().size
+	var lens := [sz.x, sz.y, sz.z]
+	lens.sort()
+	if lens[1] < 0.12:
+		return
+	var a: Area3D = mi.get_child(mi.get_child_count() - 1)
+	a.get_child(0).free()
+	var n := pts.size()
+	var st := maxi(1, n / 9)
+	for i in range(0, n - 1, st):
+		var u := pts[i]
+		var v := pts[mini(i + st, n - 1)]
+		var c := CollisionShape3D.new()
+		var w := maxf(r + 0.004, 0.007) * 2.0
+		c.shape = box_shape(Vector3(w, u.distance_to(v) + 0.004, w))
+		var d := (v - u).normalized()
+		var x := d.cross(Vector3.RIGHT if absf(d.x) < 0.8 else Vector3.UP).normalized()
+		c.transform = Transform3D(Basis(x, d, x.cross(d)), (u + v) * 0.5)
+		a.add_child(c)
 
 ## Morsettiera: ogni voce e' [nodo, filo o "", etichetta opzionale].
 func strip(parent: Node3D, org: Vector3, u: Vector3, up: Vector3, items: Array, pitch := 0.0195, depth := 0.036) -> void:
@@ -596,60 +656,80 @@ func strip(parent: Node3D, org: Vector3, u: Vector3, up: Vector3, items: Array, 
 			add_wire(it[1], parent, curve(a, n * 0.018 - up * 0.012, b, up * 0.03 + n * 0.022, 9))
 
 func _wiring() -> void:
+	_panel_strips()
+	_car_strips()
+	_panel_leads((named["mk_strip0"] as Node3D).get_parent())
+	_field_wires()
+
+## Tre file di morsetti nel quadro.
+func _panel_strips() -> void:
 	var pr := (named["mk_strip0"] as Node3D).get_parent() as Node3D
 	var u := Vector3.RIGHT
 	var y := Vector3.UP
 	strip(pr, named["mk_strip0"].position, u, y, [["L1", ""], ["L2", ""], ["L3", ""], ["N", "W_N"], ["PE", ""], ["U1", ""], ["U2", ""], ["U3", ""], ["M1", ""], ["M2", ""], ["M3", ""], ["W1", ""], ["W2", ""], ["W3", ""],
-		["TA1", "W_M1"], ["TA2", "W_M2"], ["TA3", "W_M3"], ["B1", ""], ["B2", "W_BR"], ["C1", ""], ["LX", ""], ["LS", ""], ["K0", ""], ["K1", ""], ["K2", "W_JHM"], ["K3", "W_KBV"], ["K4", "W_KSSBV"], ["K5", "W_JHSG"], ["K6", "W_KP"], ["K7", "W_KNEU"], ["K8", "W_KNEO"],
+		["TA1", "W_M1"], ["TA2", "W_M2"], ["TA3", "W_M3"], ["B1", ""], ["B2", "W_BR"], ["C1", ""], ["LX", ""], ["LS", ""], ["K0", ""], ["K1", ""], ["K2", "W_JHM"], ["K2G" if sim.pl.grip else "K3", "W_KBV"], ["K4", "W_KSSBV"], ["K5", "W_JHSG"], ["K6", "W_KP"], ["K7", "W_KNEU"], ["K8", "W_KNEO"],
 		["K12", "TC_K11"], ["KV0", "TC_K18", "K18"], ["K21", "TC_K20"], ["KSH1", ""], ["KSH2", "W_SHC"], ["KSB1", ""], ["KSB2", "W_SBC"]])
 	strip(pr, named["mk_strip1"].position, u, y, [["P24R", ""], ["P24", ""], ["M0", "W_M0"], ["BP", "W_BRD"], ["DATA", ""], ["ISH", ""], ["ISB", ""], ["IKB", ""], ["KB1", "W_KB"], ["ITH", ""], ["TH1", "W_TH"], ["EN1", "W_EN"], ["KSUI", ""], ["KSU1", "W_KSU"], ["KSOI", ""], ["KSO1", "W_KSO"],
 		["VE1", ""], ["VEN", "W_VE"], ["VU1", ""], ["VUP", "W_VU"], ["VD1", ""], ["VDN", "W_VD"], ["VR1", ""], ["VR2", "W_VR"], ["RSTI", ""]])
 	strip(pr, named["mk_strip2"].position, u, y, [["P24", "TC_P"], ["M0", "TC_M"], ["DATA", "TC_D"], ["K8", "TC_K8"], ["LC0", "TC_L"], ["N", "TC_N"], ["C1", "TC_DL"], ["DO", "TC_DO"], ["DC", "TC_DC"], ["PHC", "TC_PH"], ["KSEI", "TC_KSE"], ["REC", "TC_REC"], ["RUP", "TC_RUP"], ["RDN", "TC_RDN"], ["KLV", "TC_KL"],
-		["P24", "RIS5P"], ["M0", "RIS5M"], ["DATA", "RIS5D"], ["K12", "", "K12"]])
+		["P24", "RIS%dP" % top], ["M0", "RIS%dM" % top], ["DATA", "RIS%dD" % top], ["K12", "", "K12"]])
+
+func _car_strips(cop := Vector3(0.6135, 0.82, 0.5)) -> void:
+	var u := Vector3.RIGHT
+	var y := Vector3.UP
 	strip(car, named["mk_xbox"].position + Vector3(0, 0, -0.06), u, Vector3.FORWARD, [["K9", "TC_K8"], ["K11", "TC_K11"], ["K19", "TC_K18"], ["K20", "TC_K20"], ["P24C", "TC_P"], ["M0C", "TC_M"], ["DATAC", "TC_D"], ["LC", "TC_L"], ["NC", "TC_N"], ["DL", "TC_DL"], ["DOC", "TC_DO"], ["DCC", "TC_DC"], ["PHCC", "TC_PH"], ["KSEC", "TC_KSE"], ["RECC", "TC_REC"], ["RUPC", "TC_RUP"], ["RDNC", "TC_RDN"], ["KLC", "TC_KL"]])
 	strip(car, named["mk_xbox"].position + Vector3(-0.10, 0, 0.055), u, Vector3.FORWARD, [["LC1", "W_LC"], ["DLA", "W_DOP"], ["K10", "W_JHC"], ["K11", "W_KF"], ["K20", "W_KTC"]])
-	strip(car, Vector3(0.6135, 0.82, 0.5), Vector3.BACK, y, [["CPP", "W_CP"], ["CPM", "W_CM"], ["CPD", "W_CD"]], 0.024, 0.026)
-	for i in 6:
-		var r := (named["mk_jbox%d" % i] as Node3D).get_parent() as Node3D
-		strip(r, named["mk_jbox%d" % i].position, Vector3.BACK, y, [["P24_%d" % i, "RIS%dP" % i, "+24"], ["M0_%d" % i, "RIS%dM" % i, "0V"], ["DATA_%d" % i, "RIS%dD" % i, "BUS"], ["K12" if i == 5 else "KV%d" % (i + 1), "", "KV+"], ["KV%d" % i, "W_KV%dC" % i, "KV-"]], 0.036, 0.034)
-		var k := 0
-		for w: Array in [["LP%d", "P"], ["LM%d", "M"], ["LD%d", "D"]]:
-			var x := 0.72 - 0.024 + 0.024 * k
-			var tn: String = w[0] % i
-			var t := MeshInstance3D.new()
-			var bx := BoxMesh.new()
-			bx.size = Vector3(0.018, 0.016, 0.014)
-			t.mesh = bx
-			t.material_override = Mats.color(Color(0.05, 0.42, 0.16), 0.42)
-			t.position = Vector3(x, 1.10 - 0.072, 1.288)
-			r.add_child(t)
-			pick(t, term_part(tn), 0.0)
-			add_wire("LW%d%s" % [i, w[1]], r, curve(Vector3(x, 1.024, 1.294), Vector3(0, -0.02, 0.012), Vector3(0.72 + 0.008 * (k - 1), 0.978, 1.264), Vector3(0, 0.02, 0.01)))
-			k += 1
-	_panel_leads(pr)
-	# capi lato apparecchio
-	var mr := (named["frame"] as Node3D).get_parent() as Node3D
+	strip(car, cop, Vector3.BACK, y, [["CPP", "W_CP"], ["CPM", "W_CM"], ["CPD", "W_CD"]], 0.024, 0.026)
+
+## Morsetti e fili di un piano: scatola nel vano e pulsantiera.
+func _floor_strips(i: int) -> void:
+	var r := (named["mk_jbox%d" % i] as Node3D).get_parent() as Node3D
+	strip(r, named["mk_jbox%d" % i].position, Vector3.BACK, Vector3.UP, [["P24_%d" % i, "RIS%dP" % i, "+24"], ["M0_%d" % i, "RIS%dM" % i, "0V"], ["DATA_%d" % i, "RIS%dD" % i, "BUS"], ["K12" if i == top else "KV%d" % (i + 1), "", "KV+"], ["KV%d" % i, "W_KV%dC" % i, "KV-"]], 0.036, 0.034)
+	var k := 0
+	for w: Array in [["LP%d", "P"], ["LM%d", "M"], ["LD%d", "D"]]:
+		var x := lcov_org.x - 0.024 + 0.024 * k
+		var tn: String = w[0] % i
+		var t := MeshInstance3D.new()
+		var bx := BoxMesh.new()
+		bx.size = Vector3(0.018, 0.016, 0.014)
+		t.mesh = bx
+		t.material_override = Mats.color(Color(0.05, 0.42, 0.16), 0.42)
+		t.position = Vector3(x, 1.10 - 0.072, 1.288)
+		r.add_child(t)
+		pick(t, term_part(tn), 0.0)
+		add_wire("LW%d%s" % [i, w[1]], r, curve(Vector3(x, 1.024, 1.294), Vector3(0, -0.02, 0.012), Vector3(lcov_org.x + 0.008 * (k - 1), 0.978, 1.264), Vector3(0, 0.02, 0.01)))
+		k += 1
+	var o: Vector3 = (named["P__KV%dC" % i] as Node3D).position
+	add_wire("W_KV%dC" % i, (named["P__KV%dC" % i] as Node3D).get_parent(), curve(o + Vector3(-0.028, 0.0, -0.01), Vector3(-0.03, 0.02, -0.02), o + Vector3(-0.20, 0.10, 0.0), Vector3(0.06, 0, 0)), 0.0026)
+
+## Capi lato apparecchio: macchina, vano, tetto di cabina.
+func _field_wires() -> void:
+	for i in fy.size():
+		_floor_strips(i)
+	var pr := (named["mk_strip0"] as Node3D).get_parent() as Node3D
+	var mroom := (named["frame"] as Node3D).get_parent() as Node3D
 	for i in 3:
 		var x := 0.40 + 0.04 * i
-		add_wire("W_M%d" % (i + 1), mr, curve(Vector3(x + 0.06, 0.70, 0.61 + 0.02 * i), Vector3(0.16, 0.02, 0), Vector3(0.80 + 0.012 * i, 0.02, 0.62 + 0.012 * i), Vector3(0, 0.35, 0), 16), 0.0048)
-	add_wire("W_TH", mr, curve(Vector3(0.535, 0.745, 0.645), Vector3(0.10, 0.04, 0), Vector3(0.84, 0.02, 0.67), Vector3(0, 0.35, 0), 14), 0.0024, Color(0.8, 0.8, 0.78))
-	add_wire("W_BR", mr, curve(Vector3(0.52, 0.86, 0.35), Vector3(0.14, 0.06, 0), Vector3(0.80, 0.02, 0.40), Vector3(0, 0.45, 0), 16), 0.0034, Color(0.05, 0.05, 0.05))
-	add_wire("W_KB", mr, curve(Vector3(0.695, 0.68, 0.34), Vector3(0.08, 0, 0), Vector3(0.83, 0.02, 0.42), Vector3(0, 0.35, 0), 14), 0.0024, Color(0.8, 0.8, 0.78))
-	add_wire("W_EN", mr, curve(Vector3(0.44, 0.51, -0.455), Vector3(0, -0.08, -0.10), Vector3(0.74, 0.02, -0.40), Vector3(0, 0.3, 0), 14), 0.0026, Color(0.12, 0.12, 0.12))
-	add_wire("W_KBV", mr, curve(Vector3(-0.71, 0.51, -0.25), Vector3(0.05, -0.08, 0.02), Vector3(-0.66, 0.02, -0.12), Vector3(0, 0.25, 0), 12), 0.0026)
+		add_wire("W_M%d" % (i + 1), mroom, curve(Vector3(x + 0.06, 0.70, 0.61 + 0.02 * i), Vector3(0.16, 0.02, 0), Vector3(0.80 + 0.012 * i, 0.02, 0.62 + 0.012 * i), Vector3(0, 0.35, 0), 16), 0.0048)
+	add_wire("W_TH", mroom, curve(Vector3(0.535, 0.745, 0.645), Vector3(0.10, 0.04, 0), Vector3(0.84, 0.02, 0.67), Vector3(0, 0.35, 0), 14), 0.0024, Color(0.8, 0.8, 0.78))
+	add_wire("W_BR", mroom, curve(Vector3(0.52, 0.86, 0.35), Vector3(0.14, 0.06, 0), Vector3(0.80, 0.02, 0.40), Vector3(0, 0.45, 0), 16), 0.0034, Color(0.05, 0.05, 0.05))
+	add_wire("W_KB", mroom, curve(Vector3(0.695, 0.68, 0.34), Vector3(0.08, 0, 0), Vector3(0.83, 0.02, 0.42), Vector3(0, 0.35, 0), 14), 0.0024, Color(0.8, 0.8, 0.78))
+	add_wire("W_EN", mroom, curve(Vector3(0.44, 0.51, -0.455), Vector3(0, -0.08, -0.10), Vector3(0.74, 0.02, -0.40), Vector3(0, 0.3, 0), 14), 0.0026, Color(0.12, 0.12, 0.12))
+	add_wire("W_KBV", mroom, curve(Vector3(-0.71, 0.51, -0.25), Vector3(0.05, -0.08, 0.02), Vector3(-0.66, 0.02, -0.12), Vector3(0, 0.25, 0), 12), 0.0026)
 	add_wire("W_JHM", pr, curve(Vector3(0.40, 0.815, 0.085), Vector3(0, -0.02, 0.01), Vector3(0.42, 0.735, 0.07), Vector3(0, 0.03, 0.01)))
-	for w: Array in [["W_JHC", car, "P__JHC", Vector3(0.05, -0.02, -0.03), Vector3(0.12, -0.60, -0.10)], ["W_KF", car, "P__KF", Vector3(0.0, -0.04, 0), Vector3(0.10, -0.19, 0.02)],
+	_app_wires([["W_JHC", car, "P__JHC", Vector3(0.05, -0.02, -0.03), Vector3(0.12, -0.60, -0.10)], ["W_KF", car, "P__KF", Vector3(0.0, -0.04, 0), Vector3(0.10, -0.19, 0.02)],
 			["W_KTC", car, "P__KTC", Vector3(-0.03, 0.0, -0.01), Vector3(-0.12, -0.02, -0.10)], ["W_KP", self, "P__KP", Vector3(0, -0.04, 0), Vector3(-0.10, -0.53, 0.05)],
 			["W_KSSBV", self, "P__KSSBV", Vector3(0, 0.035, 0), Vector3(-0.03, 0.45, 0.10)], ["W_JHSG", self, "P__JHSG", Vector3(-0.01, 0.05, 0), Vector3(-0.02, 0.40, 0.03)],
 			["W_KNEU", self, "P__KNEU", Vector3(0.01, 0.045, 0), Vector3(0.04, 0.30, 0.05)], ["W_KNEO", self, "P__KNEO", Vector3(0.01, 0.045, 0), Vector3(0.04, 0.30, 0.05)],
-			["W_KSU", self, "P__KSU", Vector3(0.01, 0.045, 0), Vector3(0.04, 0.30, 0.05)], ["W_KSO", self, "P__KSO", Vector3(0.01, 0.045, 0), Vector3(0.04, 0.30, 0.05)]]:
-		var o: Vector3 = (named[w[2]] as Node3D).position
-		add_wire(w[0], w[1], curve(o + w[3], Vector3(0, signf(w[4].y) * 0.08, 0.02), o + w[4], Vector3(0, -signf(w[4].y) * 0.08, 0), 12), 0.0026)
-	for i in 6:
-		var o: Vector3 = (named["P__KV%dC" % i] as Node3D).position
-		add_wire("W_KV%dC" % i, (named["P__KV%dC" % i] as Node3D).get_parent(), curve(o + Vector3(-0.028, 0.0, -0.01), Vector3(-0.03, 0.02, -0.02), o + Vector3(-0.20, 0.10, 0.0), Vector3(0.06, 0, 0)), 0.0026)
+			["W_KSU", self, "P__KSU", Vector3(0.01, 0.045, 0), Vector3(0.04, 0.30, 0.05)], ["W_KSO", self, "P__KSO", Vector3(0.01, 0.045, 0), Vector3(0.04, 0.30, 0.05)]])
 	add_wire("W_LC", car, curve(Vector3(0.12, 2.20, -0.25), Vector3(0, 0.05, 0.05), Vector3(0.05, 2.20, 0.30), Vector3(0, 0.05, -0.1)), 0.0026)
 	add_wire("W_DOP", car, curve(Vector3(0.20, 2.22, 0.82), Vector3(0, -0.02, -0.08), Vector3(0.18, 2.20, -0.10), Vector3(0, 0.04, 0.2), 14), 0.0034, Color(0.05, 0.05, 0.05))
+
+## Fili corti da un contatto: [filo, genitore, mesh, attacco, arrivo].
+func _app_wires(list: Array) -> void:
+	for w: Array in list:
+		var o: Vector3 = (named[w[2]] as Node3D).position
+		add_wire(w[0], w[1], curve(o + w[3], Vector3(0, signf(w[4].y) * 0.08, 0.02), o + w[4], Vector3(0, -signf(w[4].y) * 0.08, 0), 12), 0.0026)
 
 ## Fili fra gli apparecchi del quadro e le canaline.
 func _panel_leads(pr: Node3D) -> void:
@@ -761,7 +841,10 @@ func _ropes() -> void:
 		ropes.append([_seg(self, 0.0055, "ROPE%d" % i), _seg(self, 0.0055, "ROPE%d" % i), arc, stub, x])
 	for z in [-0.25, -0.55]:
 		gov_ropes.append(_seg(self, 0.0034, "GROPE"))
-	# cavo flessibile piatto
+	_flat_cable(0.16)
+
+## Cavo flessibile piatto: due tratti verticali e l'ansa in basso.
+func _flat_cable(rr: float) -> void:
 	var mat := Mats.color(Color(0.03, 0.03, 0.035), 0.55)
 	for k in ["a", "b"]:
 		var m := MeshInstance3D.new()
@@ -787,7 +870,6 @@ func _ropes() -> void:
 	var u := MeshInstance3D.new()
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	var rr := 0.16
 	for k in 17:
 		var a := PI + PI * k / 16.0
 		for q: Array in [[rr + 0.003, -0.0375], [rr + 0.003, 0.0375], [rr - 0.003, 0.0375], [rr - 0.003, -0.0375], [rr + 0.003, -0.0375]]:
@@ -866,10 +948,10 @@ func _lights() -> void:
 	for i in 6:
 		var fl := []
 		for q: Vector2 in [Vector2(-1.8, 4.8), Vector2(4.6, 4.6), Vector2(4.6, -1.4)]:
-			fl.append(_fill(self, Vector3(q.x, FY[i] + 0.35, q.y), Color(1.0, 0.94, 0.86), 7.5, V_SHELL | V_DOOR))
+			fl.append(_fill(self, Vector3(q.x, fy[i] + 0.35, q.y), Color(1.0, 0.94, 0.86), 7.5, V_SHELL | V_DOOR))
 		hall_fill.append(fl)
 		var arr := []
-		var y := FY[i] + (2.79 if i < 5 else 2.99)
+		var y := fy[i] + (2.79 if i < 5 else 2.99)
 		for q: Vector2 in [Vector2(0.2, 3.1), Vector2(-3.2, 3.6), Vector2(-1.4, 6.4), Vector2(2.6, 6.2), Vector2(6.2, 4.4), Vector2(3.9, 0.4), Vector2(5.6, -2.6), Vector2(-4.9, -1.5)]:
 			var pm := _put("panel_light", Vector3(q.x, y, q.y), 0.0)
 			var key := "hall%d" % i
@@ -881,7 +963,7 @@ func _lights() -> void:
 	for i in 12:
 		var f := i / 2
 		var mid := i % 2 == 1
-		var y := FY[f] + 2.97 if not mid else (FY[f] + 3.2 + 1.6 - 0.19 if f < 4 else (19.8 if f == 4 else 22.57))
+		var y := fy[f] + 2.97 if not mid else (fy[f] + 3.2 + 1.6 - 0.19 if f < 4 else (19.8 if f == 4 else 22.57))
 		var p := Vector3(-2.375, y, -3.5 if mid else 0.65)
 		if f == 5 and not mid:
 			p.y = 19.77
@@ -897,7 +979,7 @@ func _lights() -> void:
 		shaft_lights.append(_omni(self, q + Vector3(0.12, 0, 0), Mats.EMIT.lamp_shaft, 0.0, 5.5, 0.05, V_SHELL | V_DOOR | V_LIFT))
 	for i in 2:
 		_lamp_unique("MLAMP%d" % i, "lamp_mroom")
-		var q: Vector3 = MR + (named["P__MLAMP%d" % i] as Node3D).position
+		var q: Vector3 = mr + (named["P__MLAMP%d" % i] as Node3D).position
 		mr_lights.append(_area(self, q - Vector3(0, 0.06, 0), Vector2(0.1, 1.15), Mats.EMIT.lamp_mroom, 0.0, 7.5, V_SHELL | V_LIFT))
 		_lamp_unique("LAMP%d" % i, "lamp_car%d" % i)
 	car_light = _area(car, Vector3(0, 2.13, 0.40), Vector2(0.9, 0.6), Mats.EMIT.lamp_car0, 0.0, 4.0, V_DOOR | V_LIFT)
@@ -1001,6 +1083,7 @@ func apply_state(force := false) -> void:
 	var moved := _chg("y", y)
 	if moved:
 		car.position.y = y
+		car_body.force_update_transform()
 	var cwm := _chg("yw", sim.yw)
 	if cwm:
 		cw.position.y = sim.yw
@@ -1089,7 +1172,7 @@ func apply_state(force := false) -> void:
 		_cab(tcable.a, 0.58, y - 1.6, y - 0.32)
 
 func _cab(m: MeshInstance3D, x: float, y0: float, y1: float) -> void:
-	m.position = Vector3(x, (y0 + y1) * 0.5, -0.42)
+	m.position = Vector3(x, (y0 + y1) * 0.5, cab_z)
 	m.scale = Vector3(1, maxf(y1 - y0, 0.05), 1)
 
 func _set_led(n: String, on: bool) -> void:
@@ -1112,13 +1195,8 @@ func update_slow(dt: float, eye: Vector3) -> void:
 	var em := sim.emergency_light()
 	car_emerg.light_energy = 0.35 if em else 0.0
 	mats_lamp["emerg"].emission_energy_multiplier = 3.0 if em else 0.0
-	for i in 7:
-		var g := sim.glow("SLAMP%d" % i)
-		_emit("SLAMP%d" % i, g * 4.0)
-		shaft_lights[i].light_energy = g * 1.3
-	for i in 6:
-		mats_lamp["hall%d" % i].emission_energy_multiplier = 3.2 if hall_on[i] else 0.0
-	if _chg("probe", roundf(gl * 4.0) + (10.0 if em else 0.0) + (100.0 if sim.dp > 0.5 else 0.0)):
+	_slow_lamps()
+	if not probes.is_empty() and _chg("probe", roundf(gl * 4.0) + (10.0 if em else 0.0) + (100.0 if sim.dp > 0.5 else 0.0)):
 		probes[0].position.y = 1.08 + randf() * 0.001   # ricattura i riflessi
 	# spie e display
 	var b := sim.board
@@ -1132,16 +1210,13 @@ func update_slow(dt: float, eye: Vector3) -> void:
 	_set_led("KSE", bon and sim.hi("KSEI"))
 	_set_led("ERR", bon and b.code != "" and fmod(sim.time, 0.8) < 0.5)
 	var arrow := "▲" if b.v_set > 0.02 else ("▼" if b.v_set < -0.02 else "")
-	var fl := (ElevatorSim.FLOOR_NAME[b.floor_est()] if b.synced else "-") if b.code == "" else b.code
+	var fl := (sim.pl.names[b.floor_est()] if b.synced else "-") if b.code == "" else b.code
 	_lab("car", arrow + fl if sim.cop_data() else ("--" if sim.cop_on() else ""))
 	_lab("car2", "SOVRACCARICO" if b.code == "E12" else ("ISPEZIONE" if b.s == Board.S.INSP else ("FUORI SERVIZIO" if b.blocked else "")) if sim.cop_data() else "")
-	for i in 6:
-		var t := (arrow + fl if sim.lop_data(i) else ("--" if sim.lop_on(i) else ""))
-		_lab("h%d" % i, t)
-		_lab("l%d" % i, t)
-		_btn("BU%d" % i, b.up[i] and sim.lop_data(i)) if i < 5 else null
-		_btn("BD%d" % i, b.dn[i] and sim.lop_data(i)) if i > 0 else null
-		_btn("C%d" % i, b.calls[i] and sim.cop_data())
+	_slow_floors(arrow + fl)
+	var cd := sim.cop_data()
+	for i in fy.size():
+		_btn("C%d" % i, b.calls[i] and cd)
 	_btn("CAL", sim.alarm())
 	_lab("lcd", "%s\nPOS %s  %5.2fm\nv %+.2f  %s" % [Board.SNAME[b.s], fl, b.est, b.v_enc, b.code if b.code != "" else "OK"] if bon else "")
 	var vfon := sim.P("VF").usable() and sim.net.volt("VF:M1", "N") > 100.0
@@ -1151,12 +1226,33 @@ func update_slow(dt: float, eye: Vector3) -> void:
 	_key("SBx", sim.P("SB").acting() and sim.P("SB").usable(), func(v): named["P__SB"].position.z = 0.127 if v else 0.136)
 	for id in ["QS", "F1", "FC", "FL"]:
 		_key(id, sim.P(id).st.get("on", true), func(v): named["LV_" + id].position.y = 1.632 if v else 1.608)
-	for i in 14:
+	for i in weights.size():
 		weights[i].visible = i < sim.ballast
 		weights[i].get_child(0).collision_layer = L_PICK if i < sim.ballast else 0
-	var nb := int((sim.P("CWT").pv("MASS") - 165.0) / 50.0)
-	_key("cwb", nb, func(v): for i in 30: cw_blocks[i].visible = i < v)
+	var cwp: Dictionary = sim.P("CWT").props.MASS
+	var nb := ceili(cw_blocks.size() * (cwp.val - cwp.min) / (cwp.max - cwp.min))
+	_key("cwb", nb, func(v): for i in cw_blocks.size(): cw_blocks[i].visible = i < v)
 	_lights_cull(eye)
+
+func _slow_lamps() -> void:
+	for i in 7:
+		var g := sim.glow("SLAMP%d" % i)
+		_emit("SLAMP%d" % i, g * 4.0)
+		shaft_lights[i].light_energy = g * 1.3
+	for i in 6:
+		mats_lamp["hall%d" % i].emission_energy_multiplier = 3.2 if hall_on[i] else 0.0
+
+func _slow_floors(txt: String) -> void:
+	for i in fy.size():
+		_floor_display(i, txt)
+
+func _floor_display(i: int, txt: String) -> void:
+	var on := sim.lop_data(i)
+	var t := txt if on else ("--" if sim.lop_on(i) else "")
+	_lab("h%d" % i, t)
+	_lab("l%d" % i, t)
+	if i < top: _btn("BU%d" % i, sim.board.up[i] and on)
+	if i > 0: _btn("BD%d" % i, sim.board.dn[i] and on)
 
 func _key(k: String, v, f: Callable) -> void:
 	if _st.get("k" + k) != v:
@@ -1197,7 +1293,7 @@ func _lights_cull(eye: Vector3) -> void:
 	var hatch := sim.P("HATCH").has("open")
 	var gap := false           # si vede dentro il vano?
 	for i in 6:
-		var seen := sim.lp[i] > 0.02 and absf(eye.y - FY[i] - 1.5) < 2.5
+		var seen := sim.lp[i] > 0.02 and absf(eye.y - fy[i] - 1.5) < 2.5
 		gap = gap or seen
 		var near := inside and i == ef and not (in_well and not seen)
 		for k in 8:
@@ -1215,7 +1311,7 @@ func _lights_cull(eye: Vector3) -> void:
 		var near := inside and eye.x < 0.8 and not in_well or in_stair
 		_lit(l, near and dy < (5.0 if in_stair else 2.6), in_stair and dy < 3.6)
 	# dal piano il vano si vede solo se la cabina non e' li' davanti; da dentro la cabina solo dalla botola
-	var here := absf(sim.yc - FY[ef]) < 1.0
+	var here := absf(sim.yc - fy[ef]) < 1.0
 	var see := (not in_car or hatch) if in_well else (gap and not here)
 	for i in 7:
 		var l: Light3D = shaft_lights[i]
@@ -1254,18 +1350,16 @@ func refresh(p: Part) -> void:
 			car_shapes.hatch.set_deferred("disabled", open)
 		"XBOX": _rot(p, Vector3(1.9 if open else 0.0, 0, 0))
 		"JBOX": _rot(p, Vector3(0, 0, 1.7 if open else 0.0))
-		"LCOV": _pivot(p, Vector3(0, -0.13, 0), Vector3(1.9 if open else 0.0, 0, 0), Vector3(0.72, 1.10, 1.314))
-		"CCOV": _pivot(p, Vector3(0, 0, 0.113), Vector3(0, 1.75 if open else 0.0, 0), Vector3(0.546, 1.25, 0.5))
+		"LCOV": _pivot(p, Vector3(0, -0.13, 0), Vector3(1.9 if open else 0.0, 0, 0), lcov_org)
+		"CCOV": _pivot(p, Vector3(0, 0, ccov_piv), Vector3(0, 1.75 if open else 0.0, 0), ccov_org)
 		"JREC": _rot(p, Vector3(0, 0, 0.0 if p.base else -0.8))
 		"KBV": _rot(p, Vector3(0.35 if p.has("trip") else 0.0, 0, 0))
 		"KF": _rot(p, Vector3(0.35 if p.has("trip") else 0.0, 0, 0))
 		"MAG":
-			var i := int(p.id.right(1))
-			var y := FY[i] + 2.40 + p.pv("OFS") * 0.01
-			named["P__" + p.id].position.y = y
+			_mag_pos(p)
 			return
 		"SWM", "SWC", "SWS": _rot(p, Vector3(0, 0, 0.0 if p.base else -0.12) if p.id == "SWM" else Vector3(0.0 if p.base else 0.12, 0, 0))
-		"BOLT": named["P__" + p.id].position.y = 0.398 + (0.03 if p.has("loose") else 0.0)
+		"BOLT": named["P__" + p.id].position.y = bolt_y + (0.03 if p.has("loose") else 0.0)
 	if p.kind == "stop":
 		for mi: MeshInstance3D in nodes.get(p.id, []):
 			mi.scale = Vector3.ONE if p.base else (Vector3(0.88, 1, 1) if p.id == "JHSG" else Vector3(1, 1, 0.86))
@@ -1275,6 +1369,9 @@ func refresh(p: Part) -> void:
 		mi.transparency = 0.86 if p.has("removed") else (0.7 if p.has("cut") else 0.0)
 		if p != hover_part:
 			mi.material_overlay = overlay_burn if p.has("broken") else null
+
+func _mag_pos(p: Part) -> void:
+	named["P__" + p.id].position.y = fy[p.idx()] + 2.40 + p.pv("OFS") * 0.01
 
 func _rot(p: Part, r: Vector3) -> void:
 	for mi: Node3D in nodes.get(p.id, []):
@@ -1301,7 +1398,65 @@ func set_hover(p: Part) -> void:
 			if is_instance_valid(mi):
 				mi.material_overlay = overlay_hover
 
-## Punto visibile di un morsetto o componente (per i ponticelli).
-func anchor(node_name: String) -> Node3D:
-	var id := "X:" + node_name
-	return nodes[id][0] if nodes.has(id) else null
+## I due morsetti piu' vicini fra loro che portano questi nodi: lo stesso nodo puo' affacciarsi in piu' scatole.
+func anchors(na: String, nb: String) -> Array:
+	var best := []
+	var bd := 1e9
+	for a: Node3D in nodes.get("X:" + na, []):
+		for b: Node3D in nodes.get("X:" + nb, []):
+			var d := a.global_position.distance_to(b.global_position)
+			if d < bd and car.is_ancestor_of(a) == car.is_ancestor_of(b):
+				bd = d
+				best = [a, b]
+	return best
+
+# ------------------------------------------------------------------ domande sull'edificio
+
+## Il punto e' dentro la canna del vano?
+func in_well(p: Vector3) -> bool:
+	return absf(p.x) < 0.95 and absf(p.z) < 1.08 and p.y < 19.6
+
+func outside(eye: Vector3) -> bool:
+	return eye.y > 19.9 and eye.z > 2.8 or absf(eye.x - 1.0) > 7.2 or eye.z > 8.3
+
+## Centro del motore, per i suoni.
+func motor_pos() -> Vector3:
+	return mr + Vector3(0.44, 0.6, 0.6)
+
+## Dove arriva chi sceglie una fermata dal cartello: [posizione, direzione].
+func goto_pos(f: int) -> Array:
+	return [Vector3(-1.9, fy[f] + 0.05, 2.3), PI]
+
+func roof_pos() -> Vector3:
+	return Vector3(0.15, sim.yc + 2.24, -0.22)
+
+func cabin_pos() -> Vector3:
+	return Vector3(0.1, sim.yc + 0.05, 0.3)
+
+func pit_pos() -> Vector3:
+	return Vector3(-0.30, -1.37, 0.66)
+
+func menu_view(t: float) -> Array:
+	var k := sin(t * 0.10)
+	return [Vector3(-0.9 + k * 0.5, 1.55, 5.2 - 0.3 * cos(t * 0.07)), Vector3(-0.75 + k * 0.1, 1.32, 1.2)]
+
+## Posizione di un componente la cui mesh non e' caricata.
+func part_place(_p: Part) -> Vector3:
+	return panel_pos + Vector3(0, 1, 0.1)
+
+## Trasformazione della cabina rispetto al suo posto normale: serve solo in volo.
+func fly_xf() -> Transform3D:
+	return Transform3D.IDENTITY
+
+func stream(_eye: Vector3, _now := false) -> void:
+	pass
+
+func on_launch(_v: float) -> void:
+	pass
+
+func on_repair() -> void:
+	pass
+
+func release() -> void:
+	if named.has("props"):
+		named["props"].free()   # modelli degli arredi, mai entrati in scena

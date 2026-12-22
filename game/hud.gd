@@ -24,6 +24,8 @@ var card_live: Label
 var diag: Label
 var diag_p: PanelContainer
 var main: Node
+var fly_l: Label
+var fade_r: ColorRect
 
 static func style(c: Color, r := 8, pad := 14, border := Color.TRANSPARENT) -> StyleBoxFlat:
 	var s := StyleBoxFlat.new()
@@ -126,6 +128,15 @@ func setup(m: Node) -> void:
 	health.add_theme_stylebox_override("fill", style(Color(0.80, 0.22, 0.16), 4, 0))
 	health.visible = false
 	root.add_child(health)
+	fly_l = lab("", 22, INK, root)
+	fly_l.anchor_left = 0.5; fly_l.anchor_right = 0.5
+	fly_l.offset_left = -450; fly_l.offset_right = 450; fly_l.offset_top = 40
+	fly_l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	fade_r = ColorRect.new()
+	fade_r.set_anchors_preset(Control.PRESET_FULL_RECT)
+	fade_r.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	fade_r.color = Color(1, 1, 1, 0)
+	root.add_child(fade_r)
 	diag_p = PanelContainer.new()
 	diag_p.offset_left = 26; diag_p.offset_top = 34
 	diag_p.visible = false
@@ -143,6 +154,18 @@ func setup(m: Node) -> void:
 	card_body.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	card_body.add_theme_constant_override("separation", 8)
 	sc.add_child(card_body)
+
+## Quota e velocita' durante il volo.
+func flight(sim: LiftSim, pl: Player) -> void:
+	var t := ""
+	if sim.fly:
+		t = "Quota %d m   %d km/h\nR: torna a terra e rimetti tutto a posto" % [sim.yc, sim.vc * 3.6] if pl.riding else "R: rimetti tutto a posto"
+	if fly_l.text != t:
+		fly_l.text = t
+
+func fade() -> void:
+	fade_r.color.a = 1.0
+	create_tween().tween_property(fade_r, "color:a", 0.0, 1.1)
 
 func set_tool(t: int) -> void:
 	for i in 9:
@@ -200,6 +223,32 @@ func open_card(p: Part) -> void:
 	card.visible = true
 	rebuild_card()
 
+## Elenco delle fermate del cartello nelle scale.
+func open_floors() -> void:
+	card_part = null
+	card.visible = true
+	for c in card_body.get_children():
+		c.queue_free()
+	card_live = null
+	lab("Vai al piano…", 25, AMBER, card_body)
+	lab("Ti sposti subito davanti alle scale della fermata scelta.", 16, Color(0.80, 0.80, 0.78), card_body)
+	var g := GridContainer.new()
+	g.columns = 6
+	card_body.add_child(g)
+	var pl: Plant = main.sim.pl
+	for i in pl.floors + 1:
+		var b := Button.new()
+		b.text = pl.names[i] if i < pl.floors else "Tetto"
+		b.custom_minimum_size = Vector2(76, 40)
+		b.focus_mode = Control.FOCUS_NONE
+		b.pressed.connect(func(): main.go_to(i))
+		g.add_child(b)
+	var x := Button.new()
+	x.text = "Chiudi  (F)"
+	x.focus_mode = Control.FOCUS_NONE
+	x.pressed.connect(func(): main.toggle_card())
+	card_body.add_child(x)
+
 func close_card() -> void:
 	card.visible = false
 	card_part = null
@@ -208,7 +257,7 @@ func rebuild_card() -> void:
 	for c in card_body.get_children():
 		c.queue_free()
 	var p := card_part
-	var sim: ElevatorSim = main.sim
+	var sim: LiftSim = main.sim
 	var t := lab(p.name, 25, AMBER, card_body)
 	t.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	var d := lab(p.desc, 16, Color(0.80, 0.80, 0.78), card_body)
@@ -272,7 +321,7 @@ func live_card() -> void:
 	if card_part == null or not is_instance_valid(card_live):
 		return
 	var p := card_part
-	var sim: ElevatorSim = main.sim
+	var sim: LiftSim = main.sim
 	var s := []
 	var stx := state_text(p)
 	s.append("Stato: " + (stx if stx != "" else "integro"))
@@ -289,7 +338,7 @@ func live_card() -> void:
 		"inverter": s.append("Uscita %.1f Hz, corrente %.1f A %s" % [sim.inv_f, sim.motor_i, sim.inv_fault])
 		"board": s.append("Stato %s, posizione %.3f m, codice %s" % [Board.SNAME[sim.board.s], sim.board.est, sim.board.code if sim.board.code != "" else "nessuno"])
 		"governor": s.append("Velocità cabina %.2f m/s, %s" % [absf(sim.vc), "SCATTATO" if sim.gov_trip else "armato"])
-		"rope": s.append("Tiro per fune %.1f kN" % ((sim.jt / ElevatorSim.DT) / maxi(sim.ropes_ok(), 1) / 1000.0))
+		"rope": s.append("Tiro per fune %.1f kN" % ((sim.jt / LiftSim.DT) / maxi(sim.ropes_ok(), 1) / 1000.0))
 		"sheave": s.append("Slittamento funi %.2f m/s" % absf(sim.slip_v))
 		"car": s.append("Danni %d%%, carico %d kg" % [sim.car_dmg * 100, sim.load_kg()])
 		"ballast": s.append("Carico in cabina %d kg" % sim.load_kg())
@@ -301,8 +350,8 @@ func update(dt: float, pl: Player) -> void:
 	health.value = pl.health
 	if card.visible:
 		live_card()
-	var sim: ElevatorSim = main.sim
+	var sim: LiftSim = main.sim
 	if diag_p.visible:
-		diag.text = "DIAGNOSTICA IMPIANTO\nCabina      %6.2f m   %+5.2f m/s   %+5.2f m/s²\nScheda      %s  %s\nInverter    %5.1f Hz  %s\nMotore      %5.1f A   %4d °C\nFreno       %s   %4d °C\nRiduttore   %4d °C   %s\nFuni        %d su 5   slittamento %.2f\nCatena      %.0f V\nCarico      %d kg\nParacadute  %s\nPorte       %d%%\nFPS %d" % [
+		diag.text = "DIAGNOSTICA IMPIANTO\nCabina      %6.2f m   %+5.2f m/s   %+5.2f m/s²\nScheda      %s  %s\nInverter    %5.1f Hz  %s\nMotore      %5.1f A   %4d °C\nFreno       %s   %4d °C\nRiduttore   %4d °C   %s\nFuni        %d su %d   slittamento %.2f\nCatena      %.0f V\nCarico      %d kg\nParacadute  %s\nPorte       %d%%\nFPS %d" % [
 			sim.yc, sim.vc, sim.ac, Board.SNAME[sim.board.s], sim.board.code, sim.inv_f, sim.inv_fault, sim.motor_i, sim.t_motor, "aperto" if sim.brake_open > 0.5 else "chiuso", sim.t_brake, sim.t_gear, "OK" if sim.gear_ok() else "ROTTO",
-			sim.ropes_ok(), absf(sim.slip_v), sim.net.volt("K21"), sim.load_kg(), "INSERITO" if sim.sg_on else "libero", sim.dp * 100, Engine.get_frames_per_second()]
+			sim.ropes_ok(), sim.pl.ropes, absf(sim.slip_v), sim.net.volt("K21"), sim.load_kg(), "INSERITO" if sim.sg_on else "libero", sim.dp * 100, Engine.get_frames_per_second()]

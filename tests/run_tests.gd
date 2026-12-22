@@ -2,7 +2,7 @@ extends SceneTree
 ## Test automatici della simulazione: godot --headless -s tests/run_tests.gd
 var ok := 0
 var ko := 0
-var sim: ElevatorSim
+var sim: LiftSim
 var verbose := OS.get_cmdline_user_args().has("-v")
 
 func check(c: bool, msg: String) -> void:
@@ -27,7 +27,7 @@ func st() -> String:
 
 func fresh(title: String) -> void:
 	print(title)
-	sim = ElevatorSim.new()
+	sim = LiftSim.new()
 	sim.events.clear()
 	logs.clear()
 
@@ -81,7 +81,7 @@ func t05() -> void:
 	sim.press("C5"); run(8); do("JHM", "flip"); run(2)
 	check(absf(sim.vc) < 0.01 and has_log("E01"), "arresto di emergenza")
 	do("JHM", "flip"); run(40); print("     ", st())
-	check(absf(sim.yc - sim.FLOOR_Y[sim.near_floor()]) < 0.02, "riparte e torna a livello")
+	check(absf(sim.yc - sim.pl.fy[sim.near_floor()]) < 0.02, "riparte e torna a livello")
 
 func t06() -> void:
 	fresh("Fusibile 24 V estratto")
@@ -272,12 +272,175 @@ func t31() -> void:
 	sim.load_state(good)
 	check(sim.P("BRD").pv("VKN") <= sim.P("BRD").props.VKN.max, "regolazioni riportate nei limiti (%.1f)" % sim.P("BRD").pv("VKN"))
 
+# ------------------------------------------------------------------ Grattacielo
+
+func tower(title: String, f := 0) -> void:
+	print("Grattacielo: " + title)
+	sim = LiftSim.new(Plant.torre())
+	sim.events.clear()
+	logs.clear()
+	if f > 0:
+		sim.yc = sim.pl.fy[f]
+		sim.yw = sim.pl.travel - sim.yc
+		sim.board.presync(f)
+
+## Avanza finche' la cabina e' ferma al piano con le porte aperte; ritorna i secondi, -1 se non arriva.
+func arrive(f: int, tmax: float) -> float:
+	var t0 := sim.time
+	while sim.time - t0 < tmax:
+		run(0.1)
+		if sim.dp > 0.9 and absf(sim.yc - sim.pl.fy[f]) < 0.05:
+			return sim.time - t0
+	return -1.0
+
+func err_mm(f: int) -> float:
+	return (sim.yc - sim.pl.fy[f]) * 1000.0
+
+func t32() -> void:
+	tower("rete elettrica di 51 piani")
+	check(sim.order.size() > 1000, "%d componenti" % sim.order.size())
+	check(sim.net.volt("P24_0", "M0_0") > 21.0 and sim.net.volt("P24_50", "M0_50") > 23.0, "24 V al 50 (%.1f) e al piano terra (%.1f)" % [sim.net.volt("P24_50", "M0_50"), sim.net.volt("P24_0", "M0_0")])
+	check(sim.net.volt("K21") > 95.0, "catena chiusa dopo 51 serrature (%.1f V)" % sim.net.volt("K21"))
+	check(sim.lop_data(0) and sim.lop_data(37), "bus dati vivo ai piani T e 37")
+	check(sim.P("LDOOR37").idx() == 37 and sim.P("KV37C").name.contains("37"), "numerazione dei piani a due cifre")
+	do("LDOOR37", "ld_key"); run(2)
+	check(sim.lp[37] > 0.9 and sim.lp[7] == 0.0 and sim.net.volt("K21") < 5.0, "la chiave apre solo il 37 e interrompe la catena")
+
+func t33() -> void:
+	tower("corsa T -> 50 -> T")
+	run(1); sim.press("C50")
+	var t := arrive(50, 70)
+	print("     ", st())
+	check(t > 0.0 and t < 50.0, "in cima in %.1f s, porte comprese" % t)
+	check(absf(err_mm(50)) < 8.0, "livellamento al 50 (%.1f mm)" % err_mm(50))
+	check(absf(sim.max_speed - 5.0) < 0.12, "velocita' nominale 5 m/s (%.2f)" % sim.max_speed)
+	run(8); sim.press("BU0"); t = arrive(0, 70)
+	check(t > 0.0 and absf(err_mm(0)) < 8.0, "ritorno al piano terra (%.1f s, %.1f mm)" % [t, err_mm(0)])
+	check(sim.board.history.is_empty(), "nessun guasto registrato " + str(sim.board.history))
+
+func t34() -> void:
+	tower("fermate intermedie a 5 m/s")
+	run(1); sim.press("C50"); run(8); sim.press("C20"); sim.press("BU12"); sim.press("BD30")
+	check(arrive(12, 30) > 0.0 and absf(err_mm(12)) < 8.0, "si ferma al 12 (%.1f mm)" % err_mm(12))
+	check(arrive(20, 30) > 0.0 and absf(err_mm(20)) < 8.0, "poi al 20 (%.1f mm)" % err_mm(20))
+	check(arrive(50, 60) > 0.0, "salta la discesa del 30 e arriva al 50")
+	check(arrive(30, 40) > 0.0 and absf(err_mm(30)) < 8.0, "la serve tornando giu' (%.1f mm)" % err_mm(30))
+
+func t35() -> void:
+	tower("pieno carico")
+	sim.ballast = 13; run(1); sim.press("C50")
+	check(arrive(50, 70) > 0.0 and absf(err_mm(50)) < 10.0, "sale con 1300 kg (%.1f mm)" % err_mm(50))
+	run(8); sim.press("C0")
+	check(arrive(0, 70) > 0.0 and absf(err_mm(0)) < 10.0, "scende con 1300 kg (%.1f mm)" % err_mm(0))
+	check(sim.t_motor < 90.0 and sim.board.history.is_empty(), "motore a %d gradi, nessun guasto" % int(sim.t_motor))
+	sim.ballast = 16; run(3); sim.press("C3"); run(12)
+	check(sim.yc < 0.05 and sim.board.code == "E12", "oltre la portata non parte (E12)")
+
+func t36() -> void:
+	tower("blackout a meta' corsa")
+	run(1); sim.press("C50"); run(20); do("QS", "toggle_on"); run(6)
+	check(absf(sim.vc) < 0.01 and sim.yc > 40.0, "freni chiusi, fermo a %.1f m" % sim.yc)
+	do("QS", "toggle_on")
+	var t := 0.0
+	while t < 40.0 and not (sim.board.s == Board.S.IDLE and absf(sim.yc - sim.pl.fy[sim.near_floor()]) < 0.02 and t > 5.0):
+		run(0.5); t += 0.5
+	check(t < 40.0, "tornata la corrente raggiunge il piano piu' vicino in %.0f s" % t)
+	sim.press("C10")
+	check(arrive(10, 60) > 0.0, "e riprende a servire le chiamate")
+
+func t37() -> void:
+	tower("nastro di posizione tagliato", 12)
+	do("TAPE", "cut"); do("QS", "toggle_on"); run(2); do("QS", "toggle_on"); run(90)
+	check(absf(err_mm(0)) < 20.0 and sim.board.synced, "senza nastro scende a cercare il piano terra (%.1f mm)" % err_mm(0))
+	sim.press("C40")
+	check(arrive(40, 60) > 0.0 and absf(err_mm(40)) < 20.0, "poi lavora con encoder e magneti (%.1f mm)" % err_mm(40))
+
+func t38() -> void:
+	tower("salita incontrollata")
+	run(1); do("QS", "toggle_on"); do("BLEV", "lever"); run(20)
+	print("     ", st())
+	check(sim.grip_on and absf(sim.vc) < 0.05 and not sim.fly, "il freno di fune la ferma a %.0f m (max %.1f m/s)" % [sim.yc, sim.max_speed])
+	do("BLEV", "lever"); do("QS", "toggle_on"); do("KBV", "rearm"); do("KRG", "rearm"); run(2)
+	check(sim.net.volt("K21") < 5.0, "la catena resta aperta finche' il freno di fune non si riarma")
+	do("RGRIP", "grip_reset"); do("KRG", "rearm"); run(5); sim.press("C8")
+	check(arrive(8, 60) > 0.0, "riarmato, riparte")
+
+func t39() -> void:
+	tower("funi tagliate, paracadute integro", 50)
+	run(1)
+	for i in sim.pl.ropes: do("ROPE%d" % i, "cut")
+	run(6)
+	print("     ", st())
+	check(sim.sg_on and absf(sim.vc) < 0.01 and sim.yc > 165.0, "i cunei la bloccano dopo %.1f m" % (175.0 - sim.yc))
+
+func t40() -> void:
+	tower("caduta libera dal 50", 50)
+	run(1); do("SG0", "remove"); do("SG1", "remove")
+	for i in sim.pl.ropes: do("ROPE%d" % i, "cut")
+	run(10)
+	print("     ", st())
+	check(sim.last_impact > 50.0, "impatto a %d km/h" % int(sim.last_impact * 3.6))
+	check(sim.car_dmg >= 1.0 and absf(sim.vc) < 0.05 and sim.yc < 0.0, "cabina distrutta in fossa (%.2f m)" % sim.yc)
+	sim.repair_all(); run(4); sim.press("C5")
+	check(arrive(5, 40) > 0.0, "riparato tutto, riparte")
+
+func t41() -> void:
+	tower("decollo con il programma della scheda")
+	sim.player_load = 80.0
+	run(1); do("BRD", "prog1"); sim.press("C50")
+	var t := 0.0
+	while t < 60.0 and not sim.fly:
+		run(0.1); t += 0.1
+	check(sim.fly and sim.last_impact > 20.0, "sfonda il tetto dopo %.0f s a %d km/h" % [t, int(sim.last_impact * 3.6)])
+	check(sim.P("MOTOR").has("broken") and sim.P("BRD").has("broken") and not sim.P("TCABLE").usable(), "sala macchina distrutta, cavo strappato")
+	var top := 0.0
+	var amax := 0.0
+	for i in 90:
+		run(1); top = maxf(top, sim.yc); amax = maxf(amax, absf(sim.ac) if i > 2 else 0.0)
+	print("     ", st(), " deriva %.0f %.0f" % [sim.fly_x, sim.fly_z])
+	check(top > 1500.0 and sim.vc >= 0.0, "dopo un minuto e mezzo vola a %d m" % int(top))
+	check(sim.emergency_light(), "luce di emergenza accesa a bordo")
+	check(sim.valid_state(JSON.parse_string(JSON.stringify(sim.save_state()))) == false, "in volo non si salva")
+	sim.repair_all(); run(4); sim.press("C3")
+	check(not sim.fly and arrive(3, 40) > 0.0, "ripristinato, torna un ascensore")
+
+func t42() -> void:
+	tower("decollo senza motore: contrappeso pesante e freni aperti")
+	sim.P("CWT").props.MASS.val = 9000.0
+	do("RGRIP", "remove"); run(1); do("BLEV", "lever"); run(20)
+	check(sim.fly, "il contrappeso la lancia fuori a %d km/h" % int(sim.last_impact * 3.6))
+
+func t43() -> void:
+	tower("funi di compensazione, freno singolo, salvataggi")
+	run(1); sim.press("C50"); arrive(50, 70); run(8)
+	var i0 := 0.0
+	sim.press("C40"); run(5)
+	for k in 20: run(0.05); i0 = maxf(i0, sim.motor_i)
+	run(15); do("CROPE", "cut"); sim.press("C50"); arrive(50, 40); run(8)
+	var i1 := 0.0
+	sim.press("C40"); run(5)
+	for k in 20: run(0.05); i1 = maxf(i1, sim.motor_i)
+	check(i1 > i0 * 1.4, "senza compensazione il motore fatica di piu' (%.0f -> %.0f A)" % [i0, i1])
+	do("BRK2", "remove"); run(20)
+	var y := sim.yc
+	run(10)
+	check(absf(sim.yc - y) < 0.01, "un freno solo tiene la cabina")
+	var d = JSON.parse_string(JSON.stringify(sim.save_state()))
+	var casa := LiftSim.new()
+	check(not casa.valid_state(d) and sim.valid_state(d), "il salvataggio non si apre nell'altro edificio")
+	var old = JSON.parse_string(JSON.stringify(casa.save_state()))
+	old.erase("plant"); old.erase("grip")
+	check(casa.valid_state(old) and not sim.valid_state(old), "i salvataggi della versione 0.1 valgono per la Palazzina")
+	var b := LiftSim.new(Plant.torre())
+	b.load_state(d)
+	check(absf(b.yc - sim.yc) < 0.001 and b.P("CROPE").has("cut") and b.P("BRK2").has("removed"), "salvataggio ricaricato")
+
 func _init() -> void:
 	var a := OS.get_cmdline_user_args()
 	var k := int(a[0]) if a.size() > 0 else 0
 	var m := int(a[1]) if a.size() > 1 else 1
 	var t0 := Time.get_ticks_usec()
-	for i in 32:
+	for i in 44:
 		if i % m == k:
 			call("t%02d" % i)
 	print("Gruppo %d: %.1f s   OK %d   FALLITI %d" % [k, (Time.get_ticks_usec() - t0) / 1e6, ok, ko])

@@ -10,12 +10,14 @@ const CODES := {
 	"E07": "Contattore non conforme", "E08": "Velocità anomala / encoder", "E09": "Tempo di corsa superato",
 	"E10": "Porta non si apre", "E11": "Catena sicurezze aperta (cabina ferma)", "E12": "Sovraccarico"}
 
-var sim: ElevatorSim
+var sim: LiftSim
 var s: S = S.OFF
 var t := 0.0
-var calls := [false, false, false, false, false, false]
-var up := [false, false, false, false, false, false]
-var dn := [false, false, false, false, false, false]
+var calls: Array[bool] = []
+var up: Array[bool] = []
+var dn: Array[bool] = []
+var n := 0          # numero di piani
+var low := 0        # primo magnete che si incontra scendendo oltre il finecorsa KSU
 var dir := 0
 var target := -1
 var est := 0.0
@@ -44,12 +46,16 @@ var relevels := 0
 var stuck := 0.0
 var rst_prev := false
 
-func _init(sm: ElevatorSim) -> void:
+func _init(sm: LiftSim) -> void:
 	sim = sm
+	n = sim.pl.floors
+	low = int(sim.pl.zone / sim.pl.pitch)
+	for a in [calls, up, dn]:
+		a.resize(n)
 
 func presync(f: int) -> void:
 	synced = true
-	est = ElevatorSim.FLOOR_Y[f]
+	est = sim.pl.fy[f]
 	s = S.IDLE
 	t = 0.0
 
@@ -63,7 +69,7 @@ func reset() -> void:
 	code = ""
 
 func _clear() -> void:
-	for i in 6:
+	for i in n:
 		calls[i] = false
 		up[i] = false
 		dn[i] = false
@@ -75,7 +81,7 @@ func has_calls() -> bool:
 	return true in calls or true in up or true in dn
 
 func floor_est() -> int:
-	return clampi(roundi(est / 3.2), 0, 5)
+	return sim.pl.near(est)
 
 func _rel(id: String, on: bool) -> void:
 	var p := sim.P(id)
@@ -141,7 +147,10 @@ func step(dt: float) -> void:
 	enc_ok = sim.P("ENC").usable() and sim.net.volt("EN1", "M0") > 15.0
 	v_enc = sim.vm if enc_ok else 0.0
 	est += v_enc * dt
-	if kse != kse_prev and synced:
+	var fast := tape_ok() and absf(v_enc) > 0.6
+	if fast and synced:   # in corsa la quota si legge dal nastro, i magneti servono solo per l'arrivo
+		est = sim.yc
+	elif kse != kse_prev and synced:
 		_edge(kse)
 	kse_prev = kse
 	_read_calls()
@@ -231,14 +240,20 @@ func _read_calls() -> void:
 	if s == S.INSP or blocked:
 		return
 	var cop := sim.cop_data()
-	for i in 6:
-		if cop and sim.net.volt("CB%d" % i, "CPM") > 12.0:
+	var cpm: int = sim.net.node_ix.CPM
+	for i in n:
+		if cop and sim.net.volt_i(sim.ix.CB[i], cpm) > 12.0:
 			calls[i] = true
-		if sim.lop_data(i):
-			if i < 5 and sim.net.volt("BUI%d" % i, "LM%d" % i) > 12.0:
-				up[i] = true
-			if i > 0 and sim.net.volt("BDI%d" % i, "LM%d" % i) > 12.0:
-				dn[i] = true
+		if sim._lop[i].usable():
+			var lm: int = sim.ix.LM[i]
+			var bu := i < n - 1 and sim.net.volt_i(sim.ix.BUI[i], lm) > 12.0
+			var bd := i > 0 and sim.net.volt_i(sim.ix.BDI[i], lm) > 12.0
+			if (bu or bd) and sim.lop_data(i):
+				up[i] = up[i] or bu
+				dn[i] = dn[i] or bd
+
+func tape_ok() -> bool:
+	return sim.pl.tape and sim.P("TAPE").usable()
 
 func _edge(on: bool) -> void:
 	# bordo di un magnete: corregge la posizione stimata
@@ -247,13 +262,13 @@ func _edge(on: bool) -> void:
 		return
 	var side := -0.10 if (d > 0.0) == on else 0.10
 	var f := floor_est()
-	var q := ElevatorSim.FLOOR_Y[f] + side
+	var q := sim.pl.fy[f] + side
 	if absf(q - est) < 0.6:
 		est = q
 
 func _serve(f: int) -> void:
 	calls[f] = false
-	if dir >= 0 or f == 5 or not _above(f):
+	if dir >= 0 or f == n - 1 or not _above(f):
 		up[f] = false
 	if dir <= 0 or f == 0 or not _below(f):
 		dn[f] = false
@@ -262,7 +277,7 @@ func _serve(f: int) -> void:
 		dn[f] = false
 
 func _above(f: int) -> bool:
-	for i in range(f + 1, 6):
+	for i in range(f + 1, n):
 		if calls[i] or up[i] or dn[i]:
 			return true
 	return false
@@ -275,10 +290,10 @@ func _below(f: int) -> bool:
 
 func _pick(f: int) -> int:
 	if dir >= 0:
-		for i in range(f + 1, 6):
+		for i in range(f + 1, n):
 			if calls[i] or up[i]:
 				return i
-		for i in range(5, f, -1):
+		for i in range(n - 1, f, -1):
 			if dn[i]:
 				return i
 		for i in range(f - 1, -1, -1):
@@ -294,10 +309,10 @@ func _pick(f: int) -> int:
 		for i in range(0, f):
 			if up[i]:
 				return i
-		for i in range(f + 1, 6):
+		for i in range(f + 1, n):
 			if calls[i] or up[i]:
 				return i
-		for i in range(5, f, -1):
+		for i in range(n - 1, f, -1):
 			if dn[i]:
 				return i
 	return -1
@@ -329,13 +344,18 @@ func _idle(dt: float, safe: bool, chain: bool, kse: bool) -> void:
 				t = 0.0
 			return
 		_rel("RDC", false)
-		sync_up = kse and not sim.hi("KSUI")
+		if tape_ok():   # il nastro dice subito a che quota siamo: basta raggiungere il piano piu' vicino
+			est = sim.yc
+			synced = true
+			relevels = 0
+			return
+		sync_up = not sim.hi("KSUI") and (kse or low > 0)
 		target = -1
 		_start(1 if sync_up else -1)
 		_go(S.SYNC)
 		return
 	var f := floor_est()
-	var off := ElevatorSim.FLOOR_Y[f] - est
+	var off := sim.pl.fy[f] - est
 	var here: bool = calls[f] or up[f] or dn[f]
 	var cop_open := sim.cop_data() and sim.net.volt("CDOI", "CPM") > 12.0
 	if kse and absf(off) < 0.09 and (here or cop_open):
@@ -425,11 +445,13 @@ func _drive(dt: float, chain: bool) -> void:
 				fault("E02")
 		3:
 			var v := absf(v_set)
-			var ff := v / 1.047 * 50.0
+			var hz := 50.0 / sim.pl.v50   # hertz per ogni metro al secondo
+			var gain := hz * 1.047 / 50.0
+			var ff := v * hz
 			if enc_ok:
 				var e := (v_set - v_enc) * run_dir
-				integ = clampf(integ + e * 14.0 * dt, -5.0, 8.0)
-				ff += e * 7.0 + integ
+				integ = clampf(integ + e * 14.0 * gain * dt, -5.0, 8.0)
+				ff += e * 7.0 * gain + integ
 			else:
 				ff += 1.2
 			f_ref = maxf(ff, -6.0)
@@ -447,7 +469,7 @@ func _drive(dt: float, chain: bool) -> void:
 						return
 				else:
 					bad_v = 0.0
-			if run_t > 90.0:
+			if run_t > sim.pl.run_max:
 				fault("E09", true)
 		4:
 			f_ref = maxf(f_ref - 40.0 * dt, 0.0)
@@ -459,8 +481,9 @@ func _shape(vt: float, dt: float) -> void:
 	var acc := sim.P("BRD").pv("ACC")
 	var dv := vt - v_set
 	var slow := absf(vt) < absf(v_set)
-	var want := clampf(dv / 0.18, -acc, acc) if not slow else clampf(dv / 0.06, -3.0, 3.0)
-	a_set = move_toward(a_set, want, (1.4 if not slow else 14.0) * dt)
+	var lim := maxf(3.0, sim.P("BRD").pv("DEC") * 1.5)
+	var want := clampf(dv / 0.18, -acc, acc) if not slow else clampf(dv / 0.06, -lim, lim)
+	a_set = move_toward(a_set, want, (1.4 * maxf(1.0, acc / 0.7 * 0.5) if not slow else 14.0) * dt)
 	v_set += a_set * dt
 
 func _insp(normal: bool, chain: bool) -> void:
@@ -512,14 +535,14 @@ func _run(dt: float, kse: bool) -> void:
 		return
 	if s == S.SYNC:
 		if sync_up:
-			_shape(0.2, dt)
-			if not kse:
+			_shape(0.2 if low == 0 else sim.pl.v_sync, dt)
+			if (low == 0 and not kse) or (low > 0 and sim.hi("KSUI")):
 				sync_up = false
 				_finish()
 		else:
-			_shape(-0.4 if sim.hi("KSUI") else -0.2, dt)
+			_shape(-sim.pl.v_sync if sim.hi("KSUI") else -maxf(0.2, sim.pl.v_sync * 0.4), dt)
 			if kse and not sim.hi("KSUI"):
-				est = 0.10
+				est = sim.pl.fy[low] + 0.10
 				synced = true
 				target = 0
 				s = S.RUN
@@ -528,24 +551,27 @@ func _run(dt: float, kse: bool) -> void:
 	var dec := sim.P("BRD").pv("DEC")
 	var stop_d := v_set * v_set / (2.0 * dec) + 0.25
 	if dir != 0:
-		var rng := range(floor_est() - 1, floor_est() + 2)
-		for i: int in rng:
-			if i < 0 or i > 5 or i == target:
+		for k in range(-1, ceili(stop_d / sim.pl.pitch) + 2):
+			var i := floor_est() + k * dir
+			if i < 0 or i >= n or i == target:
 				continue
-			var ahead := (ElevatorSim.FLOOR_Y[i] - est) * dir
-			var before := (ElevatorSim.FLOOR_Y[target] - ElevatorSim.FLOOR_Y[i]) * dir > 0.0
+			var ahead := (sim.pl.fy[i] - est) * dir
+			var before := (sim.pl.fy[target] - sim.pl.fy[i]) * dir > 0.0
 			if ahead > stop_d and before and (calls[i] or (up[i] and dir > 0) or (dn[i] and dir < 0)):
 				target = i
 				break
-	var d := ElevatorSim.FLOOR_Y[target] - est
+	var d := sim.pl.fy[target] - est
+	if sim.pl.arcade and sim.P("BRD").pv("STOP") < 0.5:   # frenata esclusa: tira dritto
+		_shape(sim.P("BRD").pv("VKN") * run_dir, dt)
+		return
 	var ad := absf(d)
 	var vmaxx := sim.P("BRD").pv("VKN")
 	var v := minf(vmaxx, minf(sqrt(2.0 * dec * ad), 1.5 * ad + 0.012))
 	# finecorsa di rallentamento: verso gli estremi mai oltre la velocita' di arresto
 	if d < 0.0 and not sim.hi("KSUI") or d > 0.0 and not sim.hi("KSOI"):
-		v = minf(v, maxf(0.35, sqrt(2.0 * dec * minf(ad, 1.2))))
+		v = minf(v, maxf(0.35, sqrt(2.0 * dec * minf(ad, sim.pl.zone))))
 	_shape(v * signf(d), dt)
 	if ad < 0.004 and absf(v_set) < 0.06 and dt_ > 0.2:
 		_finish()
-	elif not enc_ok and kse and absf(sim.FLOOR_Y[target] - est) < 0.4:
+	elif not enc_ok and kse and absf(sim.pl.fy[target] - est) < 0.4:
 		_finish()

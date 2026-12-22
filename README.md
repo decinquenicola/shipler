@@ -1,27 +1,31 @@
-# Elevator Sim
+# Shipler - Elevator Simulator
 
-**Un edificio vuoto, un ascensore, tutti i suoi segreti.**
+**Due edifici vuoti, due ascensori, tutti i loro segreti.**
 
-Simulatore in prima persona di un ascensore a fune con sala macchina. L'impianto elettrico e la meccanica sono calcolati davvero: ogni filo, contatto, fune e vite può essere misurato, regolato, tagliato, rotto e riparato, e l'ascensore si comporta di conseguenza.
+Simulatore in prima persona di ascensori a fune con sala macchina. L'impianto elettrico e la meccanica sono calcolati davvero: ogni filo, contatto, fune e vite può essere misurato, regolato, tagliato, rotto e riparato, e l'ascensore si comporta di conseguenza.
 
-*First-person traction lift simulator for Windows, made with Godot: every wire, contact, rope and bolt can be measured, adjusted, sabotaged and repaired. The game is in Italian.*
+*First-person traction lift simulator for Windows, made with Godot: every wire, contact, rope and bolt can be measured, adjusted, sabotaged and repaired. Two buildings, one of them 50 storeys high. The game is in Italian.*
 
-![Atrio del piano terra con la cabina aperta](docs/img/atrio.jpg)
+![Il grattacielo con l'ascensore panoramico in facciata](docs/img/grattacielo.jpg)
 
 | | |
 |---|---|
-| ![Sala macchina](docs/img/sala-macchina.jpg) | ![Quadro di manovra con la scheda del componente](docs/img/quadro.jpg) |
-| ![Tetto della cabina e funi](docs/img/tetto-cabina.jpg) | ![L'edificio visto da fuori](docs/img/edificio.jpg) |
+| ![Cabina panoramica in vetro](docs/img/cabina-panoramica.jpg) | ![La cabina in volo sopra la città](docs/img/decollo.jpg) |
+| ![Motore gearless nella sala macchina del grattacielo](docs/img/sala-macchina-grattacielo.jpg) | ![La palazzina vista da fuori](docs/img/edificio.jpg) |
+| ![Atrio della palazzina con la cabina aperta](docs/img/atrio.jpg) | ![Sala macchina della palazzina](docs/img/sala-macchina.jpg) |
+| ![Quadro di manovra con la scheda del componente](docs/img/quadro.jpg) | ![Tetto della cabina e funi](docs/img/tetto-cabina.jpg) |
 
 > [!WARNING]
 > È un gioco. Non usare nulla di quanto vedi qui su un ascensore vero: escludere le sicurezze può uccidere.
 
 ## Indice
 
+- [I due livelli](#i-due-livelli)
 - [Caratteristiche](#caratteristiche)
 - [Scaricare e giocare](#scaricare-e-giocare)
 - [Comandi](#comandi)
 - [Da dove cominciare](#da-dove-cominciare)
+- [Il decollo](#il-decollo)
 - [Cose da provare](#cose-da-provare)
 - [Codici di errore](#codici-di-errore)
 - [Compilare dai sorgenti](#compilare-dai-sorgenti)
@@ -31,10 +35,23 @@ Simulatore in prima persona di un ascensore a fune con sala macchina. L'impianto
 - [Limiti noti](#limiti-noti)
 - [Licenza e crediti](#licenza-e-crediti)
 
+## I due livelli
+
+| | Palazzina | Grattacielo |
+|---|---|---|
+| Fermate | 6 (T–5) | 51 (T–50) |
+| Corsa | 16 m | 175 m |
+| Velocità | 1 m/s | 5 m/s |
+| Vano | Interno, in muratura | Esterno, in acciaio e vetro |
+| Macchina | Argano con riduttore | Motore gearless a magneti permanenti |
+| Funi di trazione | 5 | 8, più le funi di compensazione |
+| Componenti | 332 | 1.250 |
+
+In entrambi si arriva a piedi ovunque: scale fino al tetto, sala macchina, tetto della cabina e fossa. Nel grattacielo, il cartello **Vai al piano…** accanto alle scale evita di farne cinquanta. Ogni livello ha il proprio salvataggio.
+
 ## Caratteristiche
 
-- **Un livello completo:** edificio a 6 fermate (T–5), scale fino al tetto, vano corsa, fossa e sala macchina, tutto percorribile a piedi.
-- **332 componenti** selezionabili: motore, riduttore, freno, funi, inverter, scheda, contattori, fusibili, porte, pulsantiere, finecorsa, paracadute e altro.
+- **Ogni componente si può toccare:** motore, freno, funi, inverter, scheda, contattori, fusibili, porte, pulsantiere, finecorsa, paracadute, vetri e altro.
 - **Rete elettrica simulata:** 400 V trifase, 110 V per la catena delle sicurezze, 24 V per i comandi. Tensioni e correnti si misurano con il multimetro, i ponticelli funzionano, i cortocircuiti fanno scattare le protezioni o bruciano i componenti.
 - **71 fili interni al quadro**, più quelli dell'impianto, da tagliare, scollegare e riparare uno per uno.
 - **Meccanica reale:** aderenza delle funi, contrappeso, inerzia, temperature di motore, freno e riduttore, usura, limitatore di velocità e paracadute.
@@ -45,14 +62,14 @@ Simulatore in prima persona di un ascensore a fune con sala macchina. L'impianto
 ## Scaricare e giocare
 
 1. Apri la pagina **Releases** del repository e scarica lo zip per Windows.
-2. Estrailo e avvia `ElevatorSim.exe`. Non serve installare nulla.
+2. Estrailo e avvia `Shipler.exe`. Non serve installare nulla.
 3. Al primo avvio Windows può mostrare un avviso di SmartScreen, perché il file non è firmato. Se l'hai scaricato da qui, scegli **Ulteriori informazioni → Esegui comunque**.
 
 **Requisiti:** Windows a 64 bit, una scheda grafica compatibile con Vulkan (consigliata una dedicata) e circa 500 MB di spazio. Il gioco è stato provato su Windows 11; i requisiti minimi non sono stati misurati.
 
 **Se va a scatti**, apri *Opzioni* e riduci nell'ordine: qualità grafica, luce indiretta e riflessi, risoluzione 3D.
 
-Salvataggio e opzioni si trovano in `%APPDATA%\Godot\app_userdata\Elevator Sim`.
+Salvataggio e opzioni si trovano in `%APPDATA%\Godot\app_userdata\Shipler`. Al primo avvio vengono copiati anche quelli della versione 0.1, che aveva un altro nome.
 
 ## Comandi
 
@@ -69,21 +86,33 @@ Salvataggio e opzioni si trovano in `%APPDATA%\Godot\app_userdata\Elevator Sim`.
 | `H` | Nascondere l'interfaccia |
 | `F1` | Elenco dei comandi |
 | `F5` / `F9` | Salvare / ricaricare |
+| `R` | Durante il decollo: tornare a terra e riparare tutto |
 | `Esc` | Pausa |
 
 ## Da dove cominciare
 
-1. Chiama l'ascensore dal piano terra e fai una corsa normale.
+1. Scegli la **Palazzina**, più piccola e facile da capire, e chiama l'ascensore dal piano terra e fai una corsa normale.
 2. Sali a piedi fino in cima alle scale ed entra in **sala macchina**.
 3. Apri il **quadro**, guarda un componente e premi `F` per vedere che cosa puoi farci.
 4. Tieni aperta la diagnostica con `Tab` mentre provi: mostra velocità, temperature, tensione della catena e stato del paracadute.
 
 Se hai combinato un disastro, *Esc → Ripristina tutto l'impianto* ripara ogni cosa, ma annulla anche le tue modifiche.
 
+## Il decollo
+
+Nel grattacielo la cabina può sfondare il tetto e volare via, con te a bordo. È la parte più arcade del gioco.
+
+1. In **sala macchina** apri il quadro, prendi le mani (`1`), guarda la **scheda di manovra** e premi `F`.
+2. Scegli **Carica il programma DECOLLO**.
+3. Scendi al piano terra, entra in cabina e premi **50**.
+4. Goditi il panorama. `R` ti riporta a terra e ricostruisce l'edificio.
+
+In volo si può camminare nella cabina, ma non salvare. Rompere un vetro e uscire è possibile, e sconsigliato.
+
 ## Cose da provare
 
 <details>
-<summary><b>Portare l'ascensore da 1 a 2,5 m/s</b></summary>
+<summary><b>Palazzina: portare l'ascensore da 1 a 2,5 m/s</b></summary>
 
 | Componente | Regolazione | Valore |
 |---|---|---|
@@ -105,7 +134,7 @@ Nel quadro, metti un ponticello fra i morsetti **K12** e **K18**: la scheda cred
 <details>
 <summary><b>Tagliare le funi</b></summary>
 
-Tagliandole tutte e cinque, il paracadute blocca la cabina sulle guide. Per una caduta vera bisogna prima metterlo fuori uso: smonta entrambi i cunei, taglia la fune del limitatore oppure rompi il leveraggio.
+Tagliandole tutte, il paracadute blocca la cabina sulle guide. Per una caduta vera bisogna prima metterlo fuori uso: smonta entrambi i cunei, taglia la fune del limitatore oppure rompi il leveraggio.
 </details>
 
 <details>
@@ -120,8 +149,9 @@ Tagliandole tutte e cinque, il paracadute blocca la cabina sulle guide. Per una 
 <details>
 <summary><b>Altre idee</b></summary>
 
+- Nel grattacielo, rompere i vetri della cabina o del vano.
 - Invertire due fasi del motore.
-- Svuotare l'olio del riduttore e continuare a viaggiare.
+- Nella palazzina, svuotare l'olio del riduttore e continuare a viaggiare.
 - Spostare di qualche centimetro un magnete di piano.
 - Collegare il motore direttamente alla rete, senza inverter.
 - Svitare i bulloni del basamento dell'argano.
@@ -171,7 +201,7 @@ Serve [Godot 4.8](https://godotengine.org/download/archive/) (versione standard,
 
 ```bash
 mkdir build
-godot --headless --path . --export-release "Windows Desktop" build/ElevatorSim.exe
+godot --headless --path . --export-release "Windows Desktop" build/Shipler.exe
 ```
 
 Il risultato è un unico file di circa 500 MB. La cartella `build/` è esclusa da Git.
@@ -183,8 +213,12 @@ sim/            simulazione, indipendente dalla grafica
   net.gd        rete elettrica
   sim.gd        componenti, meccanica, temperature, guasti, salvataggio
   board.gd      logica della scheda di manovra
+  plant.gd      dati dei due impianti: quote, masse, motori, protezioni
   part.gd       singolo componente
-game/           gioco: livello, giocatore, interfaccia, menu, suoni, materiali
+game/           gioco: giocatore, interfaccia, menu, suoni, materiali
+  world.gd      la palazzina e la base comune dei livelli
+  tower.gd      il grattacielo
+  city.gd       la città attorno al grattacielo
 assets/         modelli, texture, suoni, luce indiretta precalcolata
 tools/          script che generano modelli (Blender) e suoni (Python)
 tests/          prove automatiche
@@ -199,11 +233,11 @@ Gli script sono in Bash; su Windows si possono usare con Git Bash. Se Godot non 
 export GODOT="/percorso/di/godot"
 
 bash tests/check.sh              # tutti gli script si compilano?
-bash tests/run_tests.sh          # 32 scenari di simulazione, senza grafica
-bash tests/playtest.sh           # partite simulate: corsa, scale, porte, manomissioni, caduta...
-bash tests/playtest.sh leak      # la memoria resta stabile?
+bash tests/run_tests.sh          # scenari di simulazione dei due impianti, senza grafica
+bash tests/playtest.sh           # partite simulate nei due livelli: corsa, scale, caduta, decollo...
+bash tests/playtest.sh leak t_leak   # la memoria resta stabile?
 
-EXE="$PWD/build/ElevatorSim.exe" bash tests/playtest.sh   # le stesse prove sull'eseguibile
+EXE="$PWD/build/Shipler.exe" bash tests/playtest.sh   # le stesse prove sull'eseguibile
 ```
 
 ## Rigenerare modelli, suoni e luce
@@ -214,17 +248,20 @@ Non serve per giocare né per compilare: i file sono già inclusi.
 # modelli 3D (Blender 4.5): building, car, doors, machine, panel, props, shaft
 blender --background --factory-startup -P tools/blender/building.py
 
+# grattacielo: piano, esterno, cima, porte, vano, cabina, macchina, arredi
+blender --background --factory-startup -P tools/blender/torre.py -- piano
+
 # suoni (Python con numpy)
 python tools/make_sounds.py
 
-# luce indiretta, da ricalcolare se cambia l'edificio (richiede la scheda grafica)
+# luce indiretta della palazzina, da ricalcolare se cambia l'edificio (richiede la scheda grafica)
 godot --path . -- --bake 256
 ```
 
 ## Limiti noti
 
 - Solo Windows a 64 bit e solo in italiano.
-- Un solo livello e un solo impianto.
+- Un solo ascensore per edificio, senza passeggeri.
 - L'eseguibile non è firmato digitalmente.
 
 Per segnalare un problema apri una *Issue* indicando che cosa stavi facendo, l'eventuale codice di errore e la tua scheda grafica.

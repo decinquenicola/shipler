@@ -1,4 +1,4 @@
-class_name ElevatorSim
+class_name LiftSim
 extends RefCounted
 ## Simulazione completa dell'impianto, indipendente dalla grafica.
 
@@ -12,21 +12,10 @@ const KEY := 6
 const SPARE := 7
 const OIL := 8
 
-const FLOORS := 6
-const FLOOR_Y: Array[float] = [0.0, 3.2, 6.4, 9.6, 12.8, 16.0]
-const FLOOR_NAME: Array[String] = ["T", "1", "2", "3", "4", "5"]
 const G := 9.81
-const R_SHEAVE := 0.26
-const RATIO := 39.0
-const M_CAR := 750.0
-const M_ROTOR := 2600.0   # inerzia motore+tamburo riportata alla puleggia
-const M_SHEAVE := 260.0
-const Y_CAR_BUF := -0.16
-const Y_TOP_HIT := 17.25  # la testata della cabina tocca la soletta
-const CW_SPAN := 16.0     # quota contrappeso = CW_SPAN - y a funi tese
-const Y_CW_BUF := -0.18
 const DT := 1.0 / 240.0
 
+var pl: Plant
 var net := Net.new()
 var parts := {}
 var order: Array[Part] = []
@@ -38,7 +27,7 @@ var time := 0.0
 var yc := 0.0
 var vc := 0.0
 var ac := 0.0
-var yw := 16.0
+var yw := 0.0
 var vw := 0.0
 var vs := 0.0          # velocita' periferica puleggia
 var vm := 0.0          # velocita' lato motore riportata al cavo
@@ -74,8 +63,8 @@ var inv_oc := 0.0
 # Porte
 var dp := 0.0
 var dv := 0.0
-var lp := PackedFloat64Array([0, 0, 0, 0, 0, 0])
-var lkey := PackedByteArray([0, 0, 0, 0, 0, 0])   # 1 = tenuta aperta a mano/cuneo
+var lp := PackedFloat64Array()
+var lkey := PackedByteArray()   # 1 = tenuta aperta a mano/cuneo
 var door_blocked := false
 var hand_door := 0
 
@@ -93,8 +82,34 @@ var leads: Array = []        # [apparecchio, nodo, id filo]
 var _jfree: Array[int] = []  # elementi di ponticelli tolti, da riusare
 var _brd_in := {}            # ingresso logico -> morsetto della scheda
 
-func _init() -> void:
+# Freno di fune e volo
+var grip_on := false
+var fly := false
+var fly_t := 0.0
+var fly_x := 0.0
+var fly_z := 0.0
+var fly_rot := Vector3.ZERO   # beccheggio, imbardata, rollio
+
+# Scorciatoie per i componenti ripetuti a ogni piano
+var _mag: Array[Part] = []
+var _kv: Array[Part] = []
+var _lock: Array[Part] = []
+var _lop: Array[Part] = []
+var _dw: Array[Part] = []
+var _rope: Array[Part] = []
+var _wedge: Array[Part] = []
+var _hot := false                  # qualche filo sta scaldando o raffreddando
+var _over: Array[Part] = []        # si bruciano per sovratensione
+var _wires: Array[Part] = []
+var ix := {}                       # nome -> indici dei nodi, piano per piano
+
+func _init(plant: Plant = null) -> void:
+	pl = plant if plant else Plant.casa()
+	lp.resize(pl.floors)
+	lkey.resize(pl.floors)
+	yw = pl.travel
 	_build()
+	_index()
 	board = Board.new(self)
 	for p in order:
 		apply(p)
@@ -103,6 +118,25 @@ func _init() -> void:
 	board.presync(0)
 
 # ------------------------------------------------------------------ costruzione
+
+func _index() -> void:
+	for i in pl.floors:
+		_mag.append(P("MAG%d" % i)); _kv.append(P("KV%dC" % i)); _lock.append(P("LOCK%d" % i))
+		_lop.append(P("LOP%d" % i)); _dw.append(P("DW%d" % i))
+	for i in pl.ropes:
+		_rope.append(P("ROPE%d" % i))
+	for p in order:
+		if p.els.is_empty():
+			continue
+		if p.kind == "wire":
+			_wires.append(p)
+		elif p.vmax > 0.0 and p.kind != "inverter":
+			_over.append(p)
+	for k: String in ["LP", "LM", "LD", "BUI", "BDI", "CB"]:
+		var a := PackedInt32Array()
+		for i in pl.floors:
+			a.append(net.node_ix.get(k + str(i), 0))
+		ix[k] = a
 
 func add(id: String, kind: String, name: String, loc: String, desc := "") -> Part:
 	var p := Part.new()
@@ -151,12 +185,12 @@ func _build() -> void:
 
 	var qs := add("QS", "breaker", "Interruttore generale (JH)", "PANEL", "Seziona le tre fasi di potenza. La luce di cabina è a monte e resta accesa.")
 	for i in 3:
-		qs.els.append(net.add("QS%d" % i, "L%d" % (i + 1), "U%d" % (i + 1), 0.01))
+		qs.els.append(net.add("QS%d" % i, "L%d" % (i + 1), "U%d" % (i + 1), 0.01 * pl.r_pow))
 		qs.pol.append(1)
 	qs.st.on = true
 	var f1 := add("F1", "breaker", "Magnetotermico motore 3P C16", "PANEL", "Protegge la linea di potenza dell'inverter e del motore.")
 	for i in 3:
-		f1.els.append(net.add("F1%d" % i, "U%d" % (i + 1), "M%d" % (i + 1), 0.02))
+		f1.els.append(net.add("F1%d" % i, "U%d" % (i + 1), "M%d" % (i + 1), 0.02 * pl.r_pow))
 		f1.pol.append(1)
 	f1.st.on = true
 	f1.prop("amp", "Taratura", 16.0, 6.0, 63.0, 1.0, "A", SCREW)
@@ -209,7 +243,7 @@ func _build() -> void:
 	load_el(sbc, "KSB2", "PE", 1500.0, 170.0)
 	var sh := add("SH", "contactor", "Contattore principale SH", "PANEL", "Collega l'inverter al motore. Premendo l'armatura a mano si chiude anche senza comando.")
 	for i in 3:
-		sh.els.append(net.add("SH%d" % i, "W%d" % (i + 1), "TA%d" % (i + 1), 0.02, false))
+		sh.els.append(net.add("SH%d" % i, "W%d" % (i + 1), "TA%d" % (i + 1), 0.02 * pl.r_pow, false))
 		sh.pol.append(1)
 	sh.els.append(net.add("SHB", "B1", "B2", 0.02, false)); sh.pol.append(1)
 	sh.els.append(net.add("SHF", "P24", "ISH", 0.05, true)); sh.pol.append(-1)
@@ -233,7 +267,7 @@ func _build() -> void:
 	vf.prop("IMAX", "Corrente massima", 32.0, 5.0, 80.0, 1.0, "A", HAND)
 	vf.prop("REV", "Inverti senso (0/1)", 0.0, 0.0, 1.0, 1.0, "", HAND)
 	for i in 3:
-		net.add_src("VFO%d" % i, "N", "W%d" % (i + 1), 0.15, 0.0, 0.0, false)
+		net.add_src("VFO%d" % i, "N", "W%d" % (i + 1), 0.15 * pl.r_pow, 0.0, 0.0, false)
 	for r: Array in [["W_VE", "VE1", "VEN", "Filo abilitazione inverter"], ["W_VU", "VU1", "VUP", "Filo comando salita"], ["W_VD", "VD1", "VDN", "Filo comando discesa"]]:
 		wire(r[0], r[1], r[2], r[3], "PANEL")
 		net.add(r[2] + "R", r[2], "M0", 4700.0)
@@ -243,7 +277,10 @@ func _build() -> void:
 
 	# --- Motore, freno, sensori macchina
 	for i in 3:
-		wire("W_M%d" % (i + 1), "TA%d" % (i + 1), "T%d" % (i + 1), "Fase motore " + "UVW"[i], "MOTOR")
+		var wm := wire("W_M%d" % (i + 1), "TA%d" % (i + 1), "T%d" % (i + 1), "Fase motore " + "UVW"[i], "MOTOR", 0.02 * pl.r_pow)
+		if pl.r_pow < 1.0:
+			wm.imax = pl.i_wire
+			wm.rated = pl.i2t
 	var mot := add("MOTOR", "motor", "Motore asincrono trifase 5,5 kW", "MACHINE", "4 poli, 1440 giri/min. Se resta bloccato sotto tensione gli avvolgimenti si bruciano.")
 	for i in 3:
 		mot.els.append(net.add("MW%d" % i, "T%d" % (i + 1), "MS", 100.0))
@@ -264,7 +301,9 @@ func _build() -> void:
 
 	# --- Catena delle sicurezze
 	_chain("JHM", "K1", "K2", "Stop sala macchina (JHM)", "PANEL", "stop", "Pulsante a fungo: apre la catena.")
-	_chain("KBV", "K2", "K3", "Contatto limitatore (KBV)", "MACHINE", "latch", "Apre in sovravelocità. Va riarmato a mano.")
+	if pl.grip:
+		_chain("KRG", "K2G", "K3", "Contatto freno di fune (KRG)", "MACHINE", "latch", "Apre quando il freno di fune stringe. Riarmo manuale.")
+	_chain("KBV", "K2", "K2G" if pl.grip else "K3", "Contatto limitatore (KBV)", "MACHINE", "latch", "Apre in sovravelocità. Va riarmato a mano.")
 	_chain("KSSBV", "K3", "K4", "Contatto tenditore (KSSBV)", "PIT", "sensor", "Apre se la fune del limitatore si allenta o si rompe.")
 	_chain("JHSG", "K4", "K5", "Stop di fossa (JHSG)", "PIT", "stop", "Da premere prima di entrare in fossa.")
 	_chain("KP", "K5", "K6", "Contatto ammortizzatore (KP)", "PIT", "sensor", "Apre se l'ammortizzatore è compresso.")
@@ -274,9 +313,9 @@ func _build() -> void:
 	_chain("JHC", "K9", "K10", "Stop tetto cabina (JHC)", "CARTOP", "stop", "Da premere appena si sale sul tetto.")
 	_chain("KF", "K10", "K11", "Contatto paracadute (KF)", "CARTOP", "latch", "Apre quando il paracadute morde le guide. Riarmo manuale.")
 	_tc("TC_K11", "K11", "K12", "catena, ritorno")
-	for i in range(5, -1, -1):
-		var a := "K12" if i == 5 else "KV%d" % (i + 1)
-		_chain("KV%dC" % i, a, "KV%d" % i, "Contatto serratura piano %s (KV)" % FLOOR_NAME[i], "FLOOR%d" % i, "sensor", "Chiuso solo con la porta di piano chiusa e bloccata.")
+	for i in range(pl.floors - 1, -1, -1):
+		var a := "K12" if i == pl.floors - 1 else "KV%d" % (i + 1)
+		_chain("KV%dC" % i, a, "KV%d" % i, "Contatto serratura piano %s (KV)" % pl.names[i], "FLOOR%d" % i, "sensor", "Chiuso solo con la porta di piano chiusa e bloccata.")
 	_tc("TC_K18", "KV0", "K19", "catena porte")
 	_chain("KTC", "K19", "K20", "Contatto porta cabina (KTC)", "CARTOP", "sensor", "Chiuso solo con le porte di cabina chiuse.")
 	_tc("TC_K20", "K20", "K21", "fine catena")
@@ -331,8 +370,8 @@ func _build() -> void:
 	wire("W_CD", "DATAC", "CPD", "Bottoniera cabina bus dati", "COP")
 	load_el(add("COP", "load", "Scheda bottoniera cabina", "COP", "Legge i pulsanti di cabina e pilota spie e display."), "CPP", "CPM", 300.0, 38.0)
 	net.add("CPDR", "CPD", "CPM", 100000.0)
-	for i in FLOORS:
-		contact("C%d" % i, "CPP", "CB%d" % i, "button", "Pulsante cabina: piano " + FLOOR_NAME[i], "COP", "Prenota la corsa.", false)
+	for i in pl.floors:
+		contact("C%d" % i, "CPP", "CB%d" % i, "button", "Pulsante cabina: piano " + pl.names[i], "COP", "Prenota la corsa.", false)
 		net.add("CBR%d" % i, "CB%d" % i, "CPM", 10000.0)
 	for r in [["CDO", "Pulsante apri porte", "Tiene aperte le porte."], ["CDC", "Pulsante chiudi porte", "Anticipa la chiusura."], ["CAL", "Pulsante allarme", "Suona la campana, anche senza corrente (batteria)."]]:
 		contact(r[0], "CPP", r[0] + "I", "button", r[1], "COP", r[2], false)
@@ -340,19 +379,19 @@ func _build() -> void:
 	add("BATT", "mech", "Batteria di emergenza 12 V", "CARTOP", "Luce di emergenza e campana d'allarme.")
 
 	# --- Montante di vano e piani
-	for i in range(5, -1, -1):
+	for i in range(pl.floors - 1, -1, -1):
 		for k: Array in [["P", "P24", "+24"], ["M", "M0", "0 V"], ["D", "DATA", "bus"]]:
-			var up: String = k[1] if i == 5 else "%s_%d" % [k[1], i + 1]
-			wire("RIS%d%s" % [i, k[0]], up, "%s_%d" % [k[1], i], "Montante %s verso piano %s" % [k[2], FLOOR_NAME[i]], "FLOOR%d" % i, 0.05)
-	for i in FLOORS:
+			var up: String = k[1] if i == pl.floors - 1 else "%s_%d" % [k[1], i + 1]
+			wire("RIS%d%s" % [i, k[0]], up, "%s_%d" % [k[1], i], "Montante %s verso piano %s" % [k[2], pl.names[i]], "FLOOR%d" % i, pl.r_riser)
+	for i in pl.floors:
 		var L := "FLOOR%d" % i
-		var fn := FLOOR_NAME[i]
+		var fn := pl.names[i]
 		wire("LW%dP" % i, "P24_%d" % i, "LP%d" % i, "Pulsantiera piano %s, +24" % fn, "LOP%d" % i)
 		wire("LW%dM" % i, "LM%d" % i, "M0_%d" % i, "Pulsantiera piano %s, 0 V" % fn, "LOP%d" % i)
 		wire("LW%dD" % i, "DATA_%d" % i, "LD%d" % i, "Pulsantiera piano %s, bus dati" % fn, "LOP%d" % i)
 		load_el(add("LOP%d" % i, "load", "Scheda pulsantiera piano " + fn, "LOP%d" % i, "Nodo del bus: legge i pulsanti e accende spie e display."), "LP%d" % i, "LM%d" % i, 400.0, 38.0)
 		net.add("LDR%d" % i, "LD%d" % i, "LM%d" % i, 100000.0)
-		if i < FLOORS - 1:
+		if i < pl.floors - 1:
 			contact("BU%d" % i, "LP%d" % i, "BUI%d" % i, "button", "Chiamata in salita, piano " + fn, L, "Chiama l'ascensore per salire.", false)
 			net.add("BUR%d" % i, "BUI%d" % i, "LM%d" % i, 10000.0)
 		if i > 0:
@@ -377,27 +416,37 @@ func _build() -> void:
 	contact("SWC", "LX", "LC0", "toggle", "Interruttore luce cabina", "PANEL", "Toglie corrente a luce e ventilatore di cabina.")
 	contact("SWS", "LX", "LS", "toggle", "Interruttore luce vano", "PANEL", "Accende le lampade del vano corsa.")
 	contact("SWM", "LX", "LM_", "toggle", "Interruttore luce sala macchina", "MACHINE", "Accanto alla porta.")
-	for i in FLOORS + 1:
+	for i in pl.floors + 1:
 		load_el(add("SLAMP%d" % i, "lamp", "Lampada vano %d" % (i + 1), "SHAFT", "Plafoniera stagna del vano corsa."), "LS", "N", 1400.0, 300.0)
 	for i in 2:
 		load_el(add("MLAMP%d" % i, "lamp", "Lampada sala macchina %d" % (i + 1), "MACHINE", "Plafoniera 230 V."), "LM_", "N", 1000.0, 300.0)
 
 	# --- Meccanica
-	for i in 5:
-		add("ROPE%d" % i, "rope", "Fune di trazione %d" % (i + 1), "MACHINE", "Fune d'acciaio da 11 mm, carico di rottura 45 kN. Una sola basta a reggere la cabina.")
+	for i in pl.ropes:
+		add("ROPE%d" % i, "rope", "Fune di trazione %d" % (i + 1), "MACHINE", ("Fune d'acciaio da %d mm, carico di rottura %d kN." % [11 if pl.ropes == 5 else 16, pl.rope_break / 1000.0]) + " Una sola basta a reggere la cabina.")
 	add("SHEAVE", "sheave", "Puleggia di trazione", "MACHINE", "Muove le funi per attrito. Con olio nelle gole le funi slittano.")
 	add("SHAFT", "shaft", "Albero lento dell'argano", "MACHINE", "Regge puleggia, cabina e contrappeso: oltre due tonnellate.")
-	add("GEAR", "gear", "Riduttore a vite senza fine", "MACHINE", "Rapporto 39:1. Senza olio si surriscalda e i denti cedono: il freno non serve più a nulla.")
+	if pl.gear:
+		add("GEAR", "gear", "Riduttore a vite senza fine", "MACHINE", "Rapporto 39:1. Senza olio si surriscalda e i denti cedono: il freno non serve più a nulla.")
 	for i in 4:
 		add("BOLT%d" % i, "bolt", "Bullone basamento %d" % (i + 1), "MACHINE", "Fissa l'argano al telaio. Se mancano tutti, l'argano si ribalta.")
 	var brk := add("BRK", "brake", "Freno a ganasce", "MACHINE", "Le molle chiudono, la bobina apre. Agisce sull'albero veloce.")
 	brk.prop("SPR", "Precarico molle", 100.0, 0.0, 150.0, 5.0, "%", WRENCH)
+	if pl.brakes.size() > 1:
+		add("BRK2", "brake", "Freno a disco B", "MACHINE", "Gemello del freno A, con molle proprie. Condividono la bobina.").prop("SPR", "Precarico molle", 100.0, 0.0, 150.0, 5.0, "%", WRENCH)
 	add("BLEV", "lever", "Leva di sblocco freno", "MACHINE", "Apre il freno a mano per la manovra di emergenza.")
 	add("WHEEL", "wheel", "Volantino", "MACHINE", "Con il freno aperto muove la cabina a mano.")
 	var gov := add("GOV", "governor", "Limitatore di velocità", "MACHINE", "In sovravelocità apre la catena, poi blocca la sua fune e fa scattare il paracadute.")
 	gov.prop("VEL", "Intervento elettrico", 1.25, 0.2, 9.0, 0.05, "m/s", WRENCH)
 	gov.prop("VMEC", "Intervento meccanico", 1.45, 0.2, 9.0, 0.05, "m/s", WRENCH)
 	add("GROPE", "grope", "Fune del limitatore", "SHAFT", "Collega cabina e limitatore. Se manca, il paracadute non scatta.")
+	if pl.grip:
+		add("RGRIP", "gripper", "Freno di fune", "MACHINE", "Se la cabina sale troppo veloce, il limitatore lo fa scattare e stringe le funi. Riarmo manuale.")
+	if pl.comp:
+		add("CROPE", "grope", "Funi di compensazione", "SHAFT", "Appese sotto cabina e contrappeso, bilanciano il peso delle funi di trazione: quasi 800 kg da un capo all'altro della corsa.")
+		add("CTENS", "mech", "Tenditore funi di compensazione", "PIT", "Puleggia guidata in fossa: tiene tese le funi di compensazione.")
+	if pl.tape:
+		add("TAPE", "belt", "Nastro di posizione", "SHAFT", "Banda codificata lungo tutto il vano: dopo un blackout la scheda sa subito a che altezza si trova la cabina.")
 	add("GTENS", "mech", "Peso tenditore limitatore", "PIT", "Tiene tesa la fune del limitatore.")
 	for i in 2:
 		add("SG%d" % i, "wedge", "Cunei paracadute " + ["sinistro", "destro"][i], "CARBOT", "Mordono la guida e fermano la cabina in caduta.")
@@ -415,6 +464,20 @@ func _build() -> void:
 	add("PDOOR", "cover", "Porta del quadro", "PANEL", "Dentro ci sono parti in tensione.")
 	add("CCOV", "cover", "Pannello bottoniera di cabina", "COP", "Svitandolo si accede a scheda e fili.")
 	add("XBOX", "cover", "Scatola morsetti tetto cabina", "CARTOP", "Arrivo del cavo flessibile.")
+	if pl.arcade:
+		for i in 3:
+			add("CG%d" % i, "glass", "Vetro di cabina " + ["posteriore", "sinistro", "destro"][i], "CAR", "Vetro stratificato. Se si rompe, davanti hai il vuoto.")
+		for i in pl.floors:
+			add("VG%d" % i, "glass", "Vetro del vano, piano " + pl.names[i], "SHAFT", "Lastra panoramica del vano esterno.")
+		P("BRD").prop("STOP", "Frenata al piano (0=no)", 1.0, 0.0, 1.0, 1.0, "", HAND)
+		P("VF").prop("BOOST", "Spinta extra", 100.0, 100.0, 1000.0, 50.0, "%", HAND)
+	for id: String in pl.txt:
+		P(id).name = pl.txt[id][0]
+		P(id).desc = pl.txt[id][1]
+	for k: String in pl.props:
+		var q: Dictionary = P(k.get_slice(".", 0)).props[k.get_slice(".", 1)]
+		var v: Array = pl.props[k]
+		q.val = v[0]; q.def = v[0]; q.min = v[1]; q.max = v[2]; q.step = v[3]
 	_leads()
 
 ## Conduttori interni del quadro: ogni morsetto d'apparecchio ha il proprio filo fino alla canalina.
@@ -422,14 +485,16 @@ func lead(owner: String, n: String, els: Array, i2t := 13000.0) -> void:
 	var nn := owner + ":" + n
 	for e: String in els:
 		net.split(net.el_ix[e], n, nn)
-	var p := wire("I_%s_%s" % [owner, n], nn, n, "%s: filo %s" % [P(owner).name, n], "PANEL", 0.008)
+	var p := wire("I_%s_%s" % [owner, n], nn, n, "%s: filo %s" % [P(owner).name, n], "PANEL", 0.008 * (pl.r_pow if i2t > 13000.0 else 1.0))
 	p.rated = i2t
+	if i2t > 13000.0:
+		p.imax = pl.i_wire
 	leads.append([owner, n, p.id])
 	if P(owner).node == n:
 		P(owner).node = nn
 
 func _leads() -> void:
-	var pw := 80000.0
+	var pw := pl.i2t
 	for i in 3:
 		var k := str(i + 1)
 		lead("QS", "L" + k, ["QS%d" % i], pw); lead("QS", "U" + k, ["QS%d" % i], pw)
@@ -500,8 +565,8 @@ func brk_part(id: String, why := "") -> void:
 
 func ropes_ok() -> int:
 	var n := 0
-	for i in 5:
-		if P("ROPE%d" % i).usable():
+	for r in _rope:
+		if r.usable():
 			n += 1
 	return n
 
@@ -509,10 +574,10 @@ func suspended() -> bool:
 	return ropes_ok() > 0 and not P("SHAFT").has("broken")
 
 func gear_ok() -> bool:
-	return not P("GEAR").has("broken")
+	return not pl.gear or not P("GEAR").has("broken")
 
 func near_floor() -> int:
-	return clampi(roundi(yc / 3.2), 0, FLOORS - 1)
+	return pl.near(yc)
 
 func load_kg() -> float:
 	return ballast * 100.0 + player_load
@@ -521,10 +586,10 @@ func board_on() -> bool:
 	return not P("BRD").has("broken") and not P("BRD").has("removed") and net.volt("BP", "M0") > 17.0
 
 func lop_on(i: int) -> bool:
-	return P("LOP%d" % i).usable() and net.volt("LP%d" % i, "LM%d" % i) > 17.0
+	return _lop[i].usable() and net.volt_i(ix.LP[i], ix.LM[i]) > 17.0
 
 func lop_data(i: int) -> bool:
-	return lop_on(i) and board_on() and net.volt("LD%d" % i, "LM%d" % i) > 10.0
+	return lop_on(i) and board_on() and net.volt_i(ix.LD[i], ix.LM[i]) > 10.0
 
 func cop_on() -> bool:
 	return P("COP").usable() and net.volt("CPP", "CPM") > 17.0
@@ -549,7 +614,7 @@ func alarm() -> bool:
 	return P("CAL").acting() and P("CAL").usable() and battery > 0.02 and P("BATT").usable()
 
 func coupled(i: int) -> bool:
-	return absf(yc - FLOOR_Y[i]) < 0.14 and P("SKATE").usable()
+	return absf(yc - pl.fy[i]) < 0.14 and P("SKATE").usable() and not fly
 
 # ------------------------------------------------------------------ passo di simulazione
 
@@ -584,31 +649,35 @@ func _logic(dt: float) -> void:
 func _sensors() -> void:
 	set_base("KB", brake_open > 0.6)
 	set_base("KTHM", t_motor < 130.0)
-	set_base("KP", yc > Y_CAR_BUF - 0.03 and yw > Y_CW_BUF - 0.05)
+	set_base("KP", yc > pl.y_buf - 0.03 and yw > pl.y_cwbuf - 0.05)
 	set_base("KSSBV", P("GROPE").usable() and P("GTENS").usable())
 	set_base("KNEU", yc > -0.10)
-	set_base("KNEO", yc < 16.10)
-	set_base("KSU", yc > 1.2)
-	set_base("KSO", yc < 14.8)
+	set_base("KNEO", yc < pl.travel + 0.10)
+	set_base("KSU", yc > pl.zone)
+	set_base("KSO", yc < pl.travel - pl.zone)
 	set_base("KTC", dp < 0.015)
 	set_base("PHS", not door_blocked)
 	set_base("KL", load_kg() < P("KL").pv("LIM"))
 	var kse := false
-	for i in FLOORS:
-		var m := P("MAG%d" % i)
-		if m.usable() and absf(yc - FLOOR_Y[i] - m.pv("OFS") * 0.01) < 0.10:
+	for i in pl.floors:
+		if absf(yc - pl.fy[i]) < 0.45 and _mag[i].usable() and absf(yc - pl.fy[i] - _mag[i].pv("OFS") * 0.01) < 0.10:
 			kse = true
-		set_base("KV%dC" % i, lp[i] < 0.015 and P("LOCK%d" % i).usable())
+		var shut := lp[i] < 0.015 and _lock[i].usable()
+		if _kv[i].base != shut:
+			_kv[i].base = shut
+			apply(_kv[i])
 	set_base("KSE", kse)
 	# Contatti a ritenuta
 	set_base("KBV", not P("KBV").has("trip"))
 	set_base("KF", not P("KF").has("trip"))
+	if pl.grip:
+		set_base("KRG", not P("KRG").has("trip"))
 
 func _electric(dt: float) -> void:
 	net.set_emf(net.el_ix.T1S, 110.0 * net.el_volt(P("T1").els[0]) / 230.0 if P("T1").usable() else 0.0)
 	net.set_emf(net.el_ix.PSUS, 24.0 if P("PSU").usable() and net.el_volt(P("PSU").els[0]) > 150.0 else 0.0)
 	_inverter(dt)
-	net.solve()
+	var chg := net.solve()
 	# Bobine
 	var vsh := net.el_volt(P("SHC").els[0]) if P("SHC").usable() else 0.0
 	_coil("SH", vsh)
@@ -646,16 +715,19 @@ func _electric(dt: float) -> void:
 			p.heat = 0.0
 			tripped = true
 			brk_part(id, "Fuso: " + p.name)
-	for p in order:
-		if p.els.is_empty():
-			continue
-		if p.vmax > 0.0 and p.kind != "inverter" and p.usable():
-			if net.el_volt(p.els[0]) > p.vmax:
+	if chg:
+		for p in _over:
+			if net.el_volt(p.els[0]) > p.vmax and p.usable():
 				ev("spark", p.id)
 				brk_part(p.id, "Bruciato per sovratensione: " + p.name)
-		elif p.kind == "wire" and p.usable():
+	if chg or _hot:
+		_hot = false
+		for p in _wires:
 			var iw := net.cur(p.els[0])
-			if iw > 70.0 and not tripped:
+			if iw > p.imax and p.usable():
+				_hot = true
+				if tripped:
+					continue
 				p.heat += dt * iw * iw / (p.rated if p.rated > 0.0 else 9000.0)
 				if p.heat > 1.0:
 					p.heat = 0.0
@@ -664,6 +736,7 @@ func _electric(dt: float) -> void:
 					ev("spark", p.id)
 					ev("log", "Filo fuso per sovracorrente: " + p.name)
 			elif p.heat > 0.0:
+				_hot = true
 				p.heat = maxf(0.0, p.heat - dt)
 	for j in jumpers:
 		if net.cur(j.el) > 90.0:
@@ -724,7 +797,7 @@ func _inverter(dt: float) -> void:
 	if not run:
 		inv_f = 0.0
 	else:
-		inv_f = move_toward(inv_f, ref, p.pv("RAMP") / 1.047 * 50.0 * dt)
+		inv_f = move_toward(inv_f, ref, p.pv("RAMP") / pl.v50 * 50.0 * dt)
 	if run != inv_on:
 		inv_on = run
 		for i in 3:
@@ -743,14 +816,14 @@ func _inverter(dt: float) -> void:
 				ev("log", "Inverter: blocco per sovracorrente")
 		else:
 			inv_oc = maxf(0.0, inv_oc - dt)
-		if motor_i > 60.0:
+		if motor_i > pl.i_burn:
 			p.heat += dt / 6.0
 			if p.heat > 1.0:
 				ev("spark", "VF")
 				brk_part("VF", "Inverter bruciato per sovracorrente")
 		else:
 			p.heat = maxf(0.0, p.heat - dt / 10.0)
-	var pw := absf(motor_torque * vm / R_SHEAVE * RATIO) * 1.25 + 60.0 + motor_i * motor_i * 1.5 if inv_on else 25.0
+	var pw := minf(absf(motor_torque * vm / pl.r_sheave * pl.ratio) * 1.25 + 60.0 + motor_i * motor_i * 1.5 * pl.r_pow, pl.p_max) if inv_on else 25.0
 	for i in 3:
 		net.set_r(p.els[i], 230.0 * 230.0 / (pw / 3.0))
 
@@ -758,7 +831,7 @@ func _inverter(dt: float) -> void:
 
 func _motor_force() -> float:
 	var m := P("MOTOR")
-	var w := vm / R_SHEAVE * RATIO
+	var w := vm / pl.r_sheave * pl.ratio
 	motor_torque = 0.0
 	motor_i = 0.0
 	if not m.usable():
@@ -787,37 +860,42 @@ func _motor_force() -> float:
 	var vn := sqrt(nr * nr + ni * ni)
 	var f := absf(inv_f) if inv_on else 50.0
 	motor_hz = f
-	f = maxf(f, 0.8)
-	var ws := TAU * f / 2.0
-	var sb := clampf(0.16 * 50.0 / f, 0.05, 4.0)
-	var fp := minf((vp / 230.0) / (f / 50.0), 1.25)
+	f = maxf(f, pl.f_min)
+	var ws := TAU * f / pl.poles
+	var sb := clampf(pl.slip * 50.0 / f, pl.slip_min, 4.0)
+	var boost := P("VF").pv("BOOST") / 100.0 if pl.arcade and inv_on else 1.0
+	var fp := minf((vp / 230.0) / (f / 50.0) * boost, 1.25)
 	var fn := minf((vn / 230.0) / (f / 50.0), 1.25)
 	if f < 4.0:
 		fp = minf(fp, 1.0)
 		fn = minf(fn, 1.0)
 	var sp := 1.0 - w / ws
 	var sn := 1.0 + w / ws
-	var tb := 125.0
+	var tb := pl.torque
 	var tp := tb * fp * fp * 2.0 * sp * sb / (sp * sp + sb * sb)
 	var tn := tb * fn * fn * 2.0 * sn * sb / (sn * sn + sb * sb)
 	motor_torque = tp - tn
-	var ip := fp * sqrt(16.0 + pow(75.0 * sp / sqrt(sp * sp + sb * sb * 1.6), 2.0))
-	var iN := fn * sqrt(16.0 + pow(75.0 * sn / sqrt(sn * sn + sb * sb * 1.6), 2.0))
+	var ip := fp * sqrt(pl.i0 * pl.i0 + pow(pl.ik * sp / sqrt(sp * sp + sb * sb * 1.6), 2.0))
+	var iN := fn * sqrt(pl.i0 * pl.i0 + pow(pl.ik * sn / sqrt(sn * sn + sb * sb * 1.6), 2.0))
 	motor_i = sqrt(ip * ip + iN * iN)
-	return motor_torque * RATIO / R_SHEAVE * 0.85
+	return motor_torque * pl.ratio / pl.r_sheave * pl.eta
 
 func brake_capacity() -> float:
-	var b := P("BRK")
-	if b.has("broken") or b.has("removed"):
-		return 0.0
-	var mu := 1.0
-	if b.has("oily"):
-		mu = 0.12
-	mu *= 1.0 - 0.9 * clampf(b.st.get("wear", 0.0), 0.0, 1.0)
-	mu *= 1.0 - 0.6 * clampf((t_brake - 200.0) / 250.0, 0.0, 1.0)
-	return 11000.0 * b.pv("SPR") / 100.0 * mu * (1.0 - brake_open)
+	var f := 0.0
+	for id in pl.brakes:
+		var b := P(id)
+		if b.has("broken") or b.has("removed"):
+			continue
+		var mu := 0.12 if b.has("oily") else 1.0
+		mu *= 1.0 - 0.9 * clampf(b.st.get("wear", 0.0), 0.0, 1.0)
+		mu *= 1.0 - 0.6 * clampf((t_brake - 200.0) / 250.0, 0.0, 1.0)
+		f += pl.brake_n * b.pv("SPR") / 100.0 * mu
+	return f * (1.0 - brake_open)
 
 func _mech(dt: float) -> void:
+	if fly:
+		_flight(dt)
+		return
 	# Freno: bobina o leva
 	var bv := net.el_volt(P("BCOIL").els[0]) if P("BCOIL").usable() else 0.0
 	var want := 1.0 if (bv > 150.0 and P("BRK").pv("SPR") < 140.0) or P("BLEV").has("held") else 0.0
@@ -828,7 +906,7 @@ func _mech(dt: float) -> void:
 	elif prev > 0.5 and brake_open <= 0.5:
 		ev("brake", "BRK", 0.0)
 
-	var mc := M_CAR + load_kg()
+	var mc := pl.m_car + load_kg()
 	var mw := P("CWT").pv("MASS")
 	var gok := gear_ok()
 	var sus := suspended()
@@ -836,25 +914,29 @@ func _mech(dt: float) -> void:
 	vc -= G * dt
 	vw -= G * dt
 	var fm := _motor_force()
-	var ims := 1.0 / (M_SHEAVE + M_ROTOR) if gok else 1.0 / M_SHEAVE
+	var ims := 1.0 / (pl.m_sheave + pl.m_rotor) if gok else 1.0 / pl.m_sheave
 	if gok:
-		vs = (vs * M_SHEAVE + vm * M_ROTOR) / (M_SHEAVE + M_ROTOR) if absf(vs - vm) > 1e-9 else vs
+		vs = (vs * pl.m_sheave + vm * pl.m_rotor) / (pl.m_sheave + pl.m_rotor) if absf(vs - vm) > 1e-9 else vs
 		vs += (fm + hand_force) * ims * dt
 		vm = vs
 	else:
-		vm += (fm + hand_force) / M_ROTOR * dt
+		vm += (fm + hand_force) / pl.m_rotor * dt
+	if pl.rope_kg > 0.0 and sus and not (P("CROPE").usable() and P("CTENS").usable()):   # funi non piu' compensate
+		vs -= pl.rope_kg * G * (yw - yc) * ims * dt
+		if gok:
+			vm = vs
 	# Ammortizzatori
 	_buffers(dt, mc, mw)
 	# Vincoli: funi, trazione, freno, attriti, paracadute (impulsi sequenziali)
 	var imc := 1.0 / mc
 	var imw := 1.0 / mw
-	var slack := yc + yw - CW_SPAN
+	var slack := yc + yw - pl.travel
 	var taut := sus and slack <= 0.0005
 	var mu := 0.03 if P("SHEAVE").has("oily") else 0.17
 	mu *= 1.0 - 0.7 * clampf(P("SHEAVE").st.get("wear", 0.0), 0.0, 1.0)
 	var e := exp(mu * PI)
 	var k := 2.0 * (e - 1.0) / (e + 1.0)
-	var dryf := 3.0 if P("GEAR").has("dry") else 1.0
+	var dryf := 3.0 if pl.gear and P("GEAR").has("dry") else 1.0
 	var fgear := (180.0 + 0.24 * absf(jf) / dt) * dryf if gok else 120.0
 	if t_gear > 150.0:
 		fgear *= 1.6
@@ -866,8 +948,10 @@ func _mech(dt: float) -> void:
 		for i in 2:
 			var w := P("SG%d" % i)
 			if w.usable():
-				fsg += 13500.0 * (0.15 if w.has("oily") else 1.0) * (0.8 if P("RAILS").has("oily") else 1.0)
+				fsg += pl.wedge_n * (0.15 if w.has("oily") else 1.0) * (0.8 if P("RAILS").has("oily") else 1.0)
 	var fguide := (40.0 if P("RAILS").has("oily") else 90.0) * (2.5 if P("SHOES").has("broken") else 1.0)
+	if grip_on and P("RGRIP").usable() and sus:   # il freno di fune agisce come un freno in piu' sulla puleggia
+		fb += pl.grip_n
 	if not taut:
 		jt = 0.0
 		jf = 0.0
@@ -916,21 +1000,24 @@ func _mech(dt: float) -> void:
 		vm = vs
 	else:
 		# il freno agisce solo sull'albero veloce, ormai scollegato
-		jbm = clampf(-vm * M_ROTOR, -(fb + 200.0) * dt, (fb + 200.0) * dt)
-		vm += jbm / M_ROTOR
+		jbm = clampf(-vm * pl.m_rotor, -(fb + 200.0) * dt, (fb + 200.0) * dt)
+		vm += jbm / pl.m_rotor
 	slip_v = (vc - vw) * 0.5 - vs if taut else 0.0
 	yc += vc * dt
 	yw += vw * dt
-	if sus and yc + yw < CW_SPAN:
-		var c := (CW_SPAN - yc - yw)
+	if sus and yc + yw < pl.travel:
+		var c := (pl.travel - yc - yw)
 		yw += c * 0.5
 		yc += c * 0.5
-	ang_sheave += vs / R_SHEAVE * dt
-	ang_motor += vm / R_SHEAVE * RATIO * dt
-	if yc > Y_TOP_HIT:
+	ang_sheave += vs / pl.r_sheave * dt
+	ang_motor += vm / pl.r_sheave * pl.ratio * dt
+	if yc > pl.y_top and vc > pl.v_burst:
+		_launch()
+		return
+	if yc > pl.y_top:
 		if vc > 0.6:
 			_impact(vc, "La cabina ha urtato la testata del vano")
-		yc = Y_TOP_HIT
+		yc = pl.y_top
 		vc = minf(vc, 0.0)
 	ac = lerpf(ac, (vc - v0) / dt, 0.25)
 	max_speed = maxf(max_speed, absf(vc))
@@ -938,7 +1025,7 @@ func _mech(dt: float) -> void:
 	_wear(dt, fb, fgear, sus)
 
 func _buffers(dt: float, mc: float, mw: float) -> void:
-	if yc < Y_CAR_BUF:
+	if yc < pl.y_buf:
 		if not has_meta("bc"):
 			set_meta("bc", true)
 			if vc < -0.6:
@@ -947,24 +1034,24 @@ func _buffers(dt: float, mc: float, mw: float) -> void:
 		for i in 2:
 			if P("BUFC%d" % i).usable():
 				n += 1
-		var x := Y_CAR_BUF - yc
-		vc += minf((70000.0 * x - 9000.0 * vc) * n / 2.0 / mc * dt, 60.0 * dt + maxf(0.0, -vc) * 0.4)
-		if x > 0.42:
-			yc = Y_CAR_BUF - 0.42
+		var x := pl.y_buf - yc
+		vc += minf((pl.buf_k * x - pl.buf_c * vc) * n / 2.0 / mc * dt, 60.0 * dt + maxf(0.0, -vc) * 0.4)
+		if x > pl.buf_x:
+			yc = pl.y_buf - pl.buf_x
 			if vc < 0.0:
 				vc = 0.0
-	elif has_meta("bc") and yc > Y_CAR_BUF + 0.05:
+	elif has_meta("bc") and yc > pl.y_buf + 0.05:
 		remove_meta("bc")
-	if yw < Y_CW_BUF:
-		var x := Y_CW_BUF - yw
+	if yw < pl.y_cwbuf:
+		var x := pl.y_cwbuf - yw
 		if vw < -1.0 and not has_meta("bw"):
 			set_meta("bw", true)
 			ev("crash", "CWT", -vw)
 			ev("log", "Il contrappeso ha colpito il suo ammortizzatore")
 		if P("BUFW").usable():
-			vw += minf((90000.0 * x - 9000.0 * vw) / mw * dt, 60.0 * dt + maxf(0.0, -vw) * 0.4)
-		if x > 0.3:
-			yw = Y_CW_BUF - 0.3
+			vw += minf((pl.cwbuf_k * x - pl.cwbuf_c * vw) / mw * dt, 60.0 * dt + maxf(0.0, -vw) * 0.4)
+		if x > pl.cwbuf_x:
+			yw = pl.y_cwbuf - pl.cwbuf_x
 			vw = maxf(vw, 0.0)
 	elif has_meta("bw") and yw > 0.1:
 		remove_meta("bw")
@@ -1016,16 +1103,23 @@ func _governor(dt: float) -> void:
 		else:
 			sg_up = minf(sg_up, yc)
 
+	if pl.grip and ok and vc > gp.pv("VMEC") and not grip_on and P("RGRIP").usable():
+		grip_on = true
+		P("KRG").st.trip = true
+		ev("safety", "RGRIP", vc)
+		ev("log", "Freno di fune: salita troppo veloce, funi bloccate")
+
 func _wear(dt: float, fb: float, fgear: float, sus: bool) -> void:
 	# Calore di freno e riduttore
 	var pb := minf(absf(jb) / dt, fb) * absf(vm)
-	t_brake += (pb / 1500.0 - (t_brake - 22.0) * 0.012) * dt
+	t_brake += (pb / (1500.0 if pl.gear else 30000.0) - (t_brake - 22.0) * 0.012) * dt
 	var bk := P("BRK")
 	if t_brake > 260.0:
 		bk.st.wear = minf(1.0, bk.st.get("wear", 0.0) + dt * (t_brake - 260.0) / 4000.0)
-	var dry := P("GEAR").has("dry")
-	t_gear += (absf(vm) * (fgear * 0.0009) * (4.0 if dry else 0.35) - (t_gear - 24.0) * 0.006) * dt
-	if gear_ok() and t_gear > 165.0:
+	var dry := pl.gear and P("GEAR").has("dry")
+	if pl.gear:
+		t_gear += (absf(vm) * (fgear * 0.0009) * (4.0 if dry else 0.35) - (t_gear - 24.0) * 0.006) * dt
+	if pl.gear and gear_ok() and t_gear > 165.0:
 		var g := P("GEAR")
 		g.st.wear = g.st.get("wear", 0.0) + dt * (t_gear - 160.0) / 400.0
 		if g.st.wear > 1.0:
@@ -1038,9 +1132,8 @@ func _wear(dt: float, fb: float, fgear: float, sus: bool) -> void:
 	var n := ropes_ok()
 	if sus and n > 0:
 		var ten := (jt + absf(jf) * 0.5) / dt / n
-		for i in 5:
-			var r := P("ROPE%d" % i)
-			if r.usable() and ten > 45000.0 * (1.0 - r.st.get("wear", 0.0)):
+		for r in _rope:
+			if r.usable() and ten > pl.rope_break * (1.0 - r.st.get("wear", 0.0)):
 				r.st.broken = true
 				ev("rope", r.id)
 				ev("log", "Spezzata: " + r.name)
@@ -1050,7 +1143,7 @@ func _wear(dt: float, fb: float, fgear: float, sus: bool) -> void:
 	var sh := P("SHAFT")
 	if sus and not sh.has("broken"):
 		var cr: float = sh.st.get("crack", 0.0)
-		if 2.0 * jt / dt > 220000.0 * pow(1.0 - cr, 2.0):
+		if 2.0 * jt / dt > pl.shaft_break * pow(1.0 - cr, 2.0):
 			brk_part("SHAFT", "L'albero dell'argano si è spezzato: la puleggia è caduta!")
 			ev("crash", "SHAFT", 6.0)
 	var loose := 0
@@ -1064,7 +1157,7 @@ func _wear(dt: float, fb: float, fgear: float, sus: bool) -> void:
 
 func _thermal(dt: float) -> void:
 	var m := P("MOTOR")
-	var loss := pow(motor_i / 12.0, 2.0) * 800.0
+	var loss := pow(motor_i / pl.i_nom, 2.0) * 800.0
 	t_motor += (loss - (t_motor - 22.0) * 11.0) / 1400.0 * dt
 	if m.usable() and t_motor > 200.0:
 		ev("spark", "MOTOR")
@@ -1074,7 +1167,7 @@ func _thermal(dt: float) -> void:
 		for i in 3:
 			var v := net.el_volt(m.els[i])
 			if v > 2.0:
-				net.set_r(m.els[i], clampf(v / maxf(motor_i, 0.3), 0.3, 200.0))
+				net.set_r(m.els[i], clampf(v / maxf(motor_i, 0.3), 0.3 * pl.r_pow, 200.0))
 
 func _doors(dt: float) -> void:
 	# Operatore: comandi letti ai suoi morsetti, quindi ponticellabili
@@ -1104,8 +1197,10 @@ func _doors(dt: float) -> void:
 		ev("door_end", "CDOOR", dp)
 		dv = 0.0
 	net.set_r(P("DOP").els[0], 350.0 if absf(dv) > 0.01 else 900.0)
-	for i in FLOORS:
-		var locked := P("LOCK%d" % i).usable()
+	for i in pl.floors:
+		if lp[i] == 0.0 and lkey[i] == 0 and absf(yc - pl.fy[i]) > 0.2 and _lock[i].usable():
+			continue   # chiusa, bloccata e senza cabina davanti
+		var locked := _lock[i].usable()
 		if coupled(i) and dp > 0.0 and lkey[i] == 0:
 			lp[i] = maxf(dp, 0.0) if dp > 0.02 or lp[i] > 0.0 else lp[i]
 		elif lkey[i] == 1:
@@ -1113,13 +1208,73 @@ func _doors(dt: float) -> void:
 		elif lp[i] > 0.0:
 			if coupled(i):
 				lp[i] = dp
-			elif P("DW%d" % i).usable():
+			elif _dw[i].usable():
 				var b := lp[i]
 				lp[i] = move_toward(lp[i], 0.0, dt * 0.35)
 				if lp[i] == 0.0 and b > 0.0:
 					ev("door_end", "LDOOR%d" % i, 0.0)
-		elif not locked and not P("DW%d" % i).usable():
+		elif not locked and not _dw[i].usable():
 			lp[i] = move_toward(lp[i], 0.15, dt * 0.05)
+
+# ------------------------------------------------------------------ decollo
+
+const FLY_TOP := 2600.0
+
+## La cabina arriva in cima troppo veloce: sfonda la soletta e si porta via la sala macchina.
+func _launch() -> void:
+	var v := vc
+	last_impact = v
+	fly = true
+	fly_t = 0.0
+	grip_on = false
+	ev("launch", "CAR", v)
+	ev("log", "La cabina ha sfondato il tetto a %d km/h!" % int(v * 3.6))
+	for p in order:
+		if p.loc in ["MACHINE", "PANEL", "MOTOR", "BRAKE"] and p.kind != "wire" and p.kind != "cover":
+			p.st.broken = true
+			p.st.erase("trip")
+			apply(p)
+	for id in ["TCABLE", "GROPE", "CROPE", "TAPE"]:
+		P(id).st.cut = true
+	_harness()
+	car_dmg = maxf(car_dmg, 0.25)
+	jt = 0.0; jf = 0.0; vs = 0.0; vm = 0.0; vw = minf(vw, 0.0)
+
+## Volo: spinta iniziale, poi sale sempre piu' piano fino a galleggiare sopra le nuvole.
+func _flight(dt: float) -> void:
+	fly_t += dt
+	var v0 := vc
+	var want := minf((FLY_TOP - yc) * 0.032, 62.0)
+	vc = move_toward(vc, want, (14.0 if fly_t < 5.0 else 4.0) * dt)
+	yc += vc * dt
+	ac = lerpf(ac, (vc - v0) / dt, 0.05)
+	max_speed = maxf(max_speed, vc)
+	var k := clampf(fly_t / 12.0, 0.0, 1.0)
+	fly_x += (5.0 * sin(fly_t * 0.021) + 1.0) * k * dt
+	fly_z -= (9.0 + 3.0 * cos(fly_t * 0.017)) * k * dt
+	var shock := exp(-fly_t * 0.35)
+	fly_rot.x = 0.035 * sin(fly_t * 0.33) * k + 0.16 * shock * sin(fly_t * 1.9)
+	fly_rot.z = 0.045 * sin(fly_t * 0.27 + 1.0) * k + 0.13 * shock * sin(fly_t * 2.3 + 0.6)
+	fly_rot.y += 0.055 * k * dt
+	if yw > pl.y_cwbuf - pl.cwbuf_x:   # il contrappeso, senza funi, precipita in fossa
+		vw -= G * dt
+		yw += vw * dt
+		if yw <= pl.y_cwbuf - pl.cwbuf_x:
+			ev("crash", "CWT", -vw)
+			yw = pl.y_cwbuf - pl.cwbuf_x
+			vw = 0.0
+
+const PROG := {"BRD": {"VKN": 60.0, "ACC": 10.0, "VCHK": 0.0, "STOP": 0.0}, "VF": {"FMAX": 600.0, "RAMP": 12.0, "IMAX": 1500.0, "BOOST": 1000.0}, "GOV": {"VEL": 80.0, "VMEC": 80.0}, "F1": {"amp": 630.0}}
+
+func launch_ready() -> bool:
+	return P("BRD").pv("STOP") < 0.5 and P("VF").pv("BOOST") > 500.0
+
+func _program(on: bool) -> void:
+	for id: String in PROG:
+		for k: String in PROG[id]:
+			P(id).props[k].val = PROG[id][k] if on else P(id).props[k].def
+		apply(P(id))
+	ev("log", "Programma DECOLLO caricato: sali in cabina e premi 50" if on else "Programma normale ripristinato")
 
 # ------------------------------------------------------------------ interazioni
 
@@ -1191,16 +1346,20 @@ func tool_actions(p: Part, tool: int) -> Array:
 				"stop": r.append(["flip", "Premi STOP" if p.base else "Sblocca STOP"])
 				"latch": r.append(["rearm", "Riarma contatto"] if p.has("trip") else ["none", "Contatto armato"])
 				"governor": r.append(["gov_reset", "Riarma limitatore"] if gov_trip else ["gov_trip", "Fai scattare a mano"])
+				"gripper": r.append(["grip_reset", "Riarma il freno di fune"] if grip_on else ["none", "Freno di fune aperto"])
 				"lever": r.append(["lever", "Rilascia freno (chiudi)" if p.has("held") else "Apri il freno e blocca la leva"])
 				"wheel": r.append(["wheel_up", "Gira: cabina su (tieni)"]); r.append(["wheel_dn", "Gira: cabina giù (tieni)"])
 				"cover": r.append(["open", "Chiudi" if p.has("open") else "Apri"])
 				"cdoor": r.append(["door_open", "Forza apertura (tieni)"]); r.append(["door_close", "Spingi per chiudere (tieni)"])
 				"ldoor":
-					var i := int(p.id.right(1))
+					var i := p.idx()
 					if lkey[i] == 1: r.append(["ld_release", "Lascia richiudere la porta"])
 					elif lp[i] > 0.05 or not P("LOCK%d" % i).usable(): r.append(["ld_hold", "Tieni aperta la porta"])
 				"ballast": r.append(["bal_add", "Carica 100 kg"]); r.append(["bal_rem", "Scarica 100 kg"])
-				"board", "inverter": r.append(["panel", "Apri menu parametri"])
+				"board", "inverter":
+					r.append(["panel", "Apri menu parametri"])
+					if pl.arcade and p.kind == "board":
+						r.append(["prog0", "Togli il programma DECOLLO"] if launch_ready() else ["prog1", "Carica il programma DECOLLO"])
 				"wire", "term": r.append(["touch", "Tocca il conduttore"])
 		SCREW:
 			match p.kind:
@@ -1211,13 +1370,14 @@ func tool_actions(p: Part, tool: int) -> Array:
 					var f: int = p.st.get("force", 0)
 					r.append(["force1", "Libera contatto" if f == 1 else "Blocca chiuso"])
 					r.append(["force-1", "Libera contatto" if f == -1 else "Blocca aperto"])
-				"magnet", "mech", "lock", "wedge", "load", "lamp", "governor", "buffer", "board", "inverter", "motor", "brake":
+				"magnet", "mech", "lock", "wedge", "load", "lamp", "governor", "gripper", "buffer", "board", "inverter", "motor", "brake":
 					r.append(["remove", "Rimonta" if p.has("removed") else "Smonta"])
 		WRENCH:
 			match p.kind:
 				"bolt": r.append(["loose", "Stringi" if p.has("loose") else "Svita"])
 				"gear": r.append(["drain", "Scarica l'olio"] if not p.has("dry") else ["none", "Coppa dell'olio vuota"])
 				"term", "wire", "cover", "ballast", "harness", "rope", "rail": pass
+				"glass": r.append(["smash", "Rompi il vetro"] if not p.has("broken") else ["none", "Vetro rotto"])
 				"car": r.append(["dent", "Prendi a colpi la cabina (danni %d%%)" % int(car_dmg * 100)])
 				_: r.append(["smash", "Colpisci (danneggia)"])
 		CUT:
@@ -1234,7 +1394,7 @@ func tool_actions(p: Part, tool: int) -> Array:
 		KEY:
 			match p.kind:
 				"ldoor", "lock":
-					var i := int(p.id.right(1))
+					var i := p.idx()
 					r.append(["ld_release", "Lascia richiudere la porta"] if lkey[i] == 1 else ["ld_key", "Sblocca e apri la porta"])
 				"cover": r.append(["open", "Chiudi" if p.has("open") else "Apri"])
 		SPARE:
@@ -1271,6 +1431,9 @@ func act(p: Part, a: String) -> void:
 			if p.id == "KF" and sg_on:
 				ev("log", "Paracadute ancora inserito: la cabina va sollevata di qualche centimetro")
 				return
+			if p.id == "KRG" and grip_on:
+				ev("log", "Prima va riarmato il freno di fune")
+				return
 			p.st.trip = false
 			fx = "switch"
 		"gov_reset":
@@ -1278,6 +1441,12 @@ func act(p: Part, a: String) -> void:
 		"gov_trip":
 			gov_trip = true
 			P("KBV").st.trip = true
+			fx = "switch"
+		"grip_reset":
+			grip_on = false
+			fx = "switch"
+		"prog0", "prog1":
+			_program(a == "prog1")
 			fx = "switch"
 		"lever": p.st.held = not p.has("held")
 		"open": p.st.open = not p.has("open")
@@ -1310,12 +1479,12 @@ func act(p: Part, a: String) -> void:
 			fx = "smash"
 			brk_part(p.id, "Danneggiato: " + p.name)
 		"ld_key", "ld_hold":
-			lkey[int(p.id.right(1))] = 1
+			lkey[p.idx()] = 1
 			fx = "door"
 		"ld_release":
-			lkey[int(p.id.right(1))] = 0
+			lkey[p.idx()] = 0
 			fx = "door"
-		"bal_add": ballast = mini(ballast + 1, 14)
+		"bal_add": ballast = mini(ballast + 1, pl.ballast_max)
 		"bal_rem": ballast = maxi(ballast - 1, 0)
 		"pa": probe_a = p.node; return
 		"pb": probe_b = p.node; return
@@ -1341,6 +1510,7 @@ func replace(p: Part) -> void:
 		"brake": t_brake = 22.0
 		"gear": t_gear = 24.0
 		"governor": gov_trip = false
+		"gripper": grip_on = false
 		"inverter": inv_fault = ""
 		"car": car_dmg = 0.0
 		"wedge": pass
@@ -1356,7 +1526,7 @@ func _rehang() -> void:
 		vm = 0.0
 		jt = 0.0
 		jf = 0.0
-		yw = CW_SPAN - yc
+		yw = pl.travel - yc
 
 func repair_all() -> void:
 	for p in order:
@@ -1376,13 +1546,21 @@ func repair_all() -> void:
 	car_dmg = 0.0
 	gov_trip = false
 	sg_on = false
+	grip_on = false
+	if fly:
+		yc = 0.0
+	fly = false
+	fly_t = 0.0
+	fly_x = 0.0
+	fly_z = 0.0
+	fly_rot = Vector3.ZERO
 	inv_fault = ""
 	battery = 1.0
-	for i in FLOORS:
+	for i in pl.floors:
 		lkey[i] = 0
 	vc = 0.0; vw = 0.0; vs = 0.0; vm = 0.0
-	yc = clampf(yc, 0.0, 16.0)
-	yw = CW_SPAN - yc
+	yc = clampf(yc, 0.0, pl.travel)
+	yw = pl.travel - yc
 	for p in order:
 		apply(p)
 	board.reset()
@@ -1404,7 +1582,7 @@ func save_state() -> Dictionary:
 	var js_ := []
 	for j in jumpers:
 		js_.append([j.a, j.b])
-	return {"parts": ps, "jumpers": js_, "yc": yc, "yw": yw, "dp": dp, "lp": Array(lp), "lkey": Array(lkey), "ballast": ballast,
+	return {"plant": pl.id, "fly": fly, "grip": grip_on, "parts": ps, "jumpers": js_, "yc": yc, "yw": yw, "dp": dp, "lp": Array(lp), "lkey": Array(lkey), "ballast": ballast,
 		"tm": t_motor, "tb": t_brake, "tg": t_gear, "gov": gov_trip, "sg": sg_on, "dmg": car_dmg, "batt": battery, "invf": inv_fault, "time": time}
 
 ## Un salvataggio rovinato o ritoccato male va rifiutato intero, prima di toccare l'impianto.
@@ -1413,13 +1591,20 @@ func valid_state(d) -> bool:
 		return false
 	var num := func(v) -> bool: return typeof(v) in [TYPE_INT, TYPE_FLOAT]
 	var ref := save_state()
+	if d.get("fly", false) == true:
+		return false
+	if d.get("plant", "casa") != pl.id:   # i salvataggi piu' vecchi sono tutti della palazzina
+		return false
+	ref.erase("plant")
+	ref.erase("grip")
+	ref.erase("fly")
 	for k in ref:
 		if not d.has(k) or (typeof(d[k]) != typeof(ref[k]) and not (num.call(d[k]) and num.call(ref[k]))):
 			return false
-	if absf(d.yc) > 60.0 or absf(d.yw) > 60.0:
+	if absf(d.yc) > pl.travel + 20.0 or absf(d.yw) > pl.travel + 20.0:
 		return false
 	for k in ["lp", "lkey"]:
-		if d[k].size() != FLOORS or not d[k].all(num):
+		if d[k].size() != pl.floors or not d[k].all(num):
 			return false
 	for q in d.parts.values():
 		if typeof(q) != TYPE_DICTIONARY or typeof(q.get("st")) != TYPE_DICTIONARY or typeof(q.get("pr")) != TYPE_DICTIONARY or typeof(q.get("base", true)) != TYPE_BOOL:
@@ -1446,11 +1631,12 @@ func load_state(d: Dictionary) -> void:
 	for j in d.jumpers:
 		add_jumper(j[0], j[1])
 	yc = d.yc; yw = d.yw; dp = d.dp
-	for i in FLOORS:
+	for i in pl.floors:
 		lp[i] = d.lp[i]
 		lkey[i] = int(d.lkey[i])
 	ballast = int(d.ballast)
 	t_motor = d.tm; t_brake = d.tb; t_gear = d.tg
+	grip_on = d.get("grip", false) == true and pl.grip
 	gov_trip = d.gov; sg_on = d.sg; car_dmg = d.dmg; battery = d.batt; inv_fault = d.invf
 	sg_up = yc
 	time = d.time
@@ -1460,7 +1646,7 @@ func load_state(d: Dictionary) -> void:
 		_electric(1.0 / 60.0)
 	events.clear()
 	board.reset()
-	if absf(yc - FLOOR_Y[near_floor()]) < 0.02 and not sg_on:
+	if absf(yc - pl.fy[near_floor()]) < 0.02 and not sg_on:
 		board.presync(near_floor())
 
 ## Impianto come appena collaudato, cabina al piano terra.
@@ -1468,10 +1654,10 @@ func factory() -> void:
 	repair_all()
 	ballast = 0
 	yc = 0.0
-	yw = CW_SPAN
+	yw = pl.travel
 	dp = 0.0
 	dv = 0.0
-	for i in FLOORS:
+	for i in pl.floors:
 		lp[i] = 0.0
 	for p in order:
 		p.st.erase("open")

@@ -47,3 +47,11 @@ for i in range(4): save('step%d'%i,modes(.16,[85+9*i,170+14*i,420+30*i],[40,60],
 for i in range(3): save('mstep%d'%i,modes(.4,[110+12*i,233+20*i,517+35*i,980],[14,20,30],[1,.8,.5,.25])+bp(N(.4),700,3000)*np.exp(-t(.4)*50)*.4,.5)
 save('hurt',lp(N(.3),500)*np.exp(-t(.3)*14)+modes(.3,[70,110],[12,18]),.8)
 print(len(os.listdir(O)),'suoni')
+# grattacielo: motore gearless, vetri, boato del decollo
+T=t(4.15)
+save('gearless',sum(a*np.sin(2*np.pi*f*T) for f,a in ((66,.8),(132,.5),(396,.12),(1320,.05),(2640,.025)))+.12*bp(N(4.15),60,500),.55,True)
+g=np.zeros(int(SR*1.6))
+for k in range(70):
+    d=R.random()**2*1.1; q=modes(.35,[R.uniform(2200,9000) for _ in range(3)],[R.uniform(18,60)])*R.uniform(.1,.6); i=int(d*SR); g[i:i+len(q)]+=q[:len(g)-i]
+save('glass',g+hp(N(1.6),2500)*np.exp(-t(1.6)*16)*1.4,.9)
+save('boom',(lp(N(4),90)*3+np.sin(2*np.pi*34*t(4))*.8)*np.exp(-t(4)*1.1)+lp(N(4),700)*np.exp(-t(4)*3.2)*1.2+N(4)*np.exp(-t(4)*26)*.8,.98)

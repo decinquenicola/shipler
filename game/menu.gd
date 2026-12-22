@@ -8,7 +8,7 @@ var help: Control
 var note_l: Label
 
 const HELP := [["W A S D", "Muoviti"], ["Mouse", "Guarda"], ["Maiusc", "Corri"], ["Ctrl", "Abbassati"], ["Spazio", "Salta; davanti a un gradino alto ti arrampichi"], ["Clic sinistro / E", "Azione principale con l'attrezzo in mano (tieni premuto per pulsanti e volantino)"], ["Clic destro / Q", "Seconda azione"],
-	["1 – 9 / rotella", "Cambia attrezzo"], ["F", "Scheda del componente: misure, regolazioni, tutti gli interventi"], ["T", "Torcia"], ["Tab", "Diagnostica dell'impianto"], ["F5 / F9", "Salva / ricarica"], ["Esc", "Pausa"], ["H", "Nascondi l'interfaccia"]]
+	["1 – 9 / rotella", "Cambia attrezzo"], ["F", "Scheda del componente: misure, regolazioni, tutti gli interventi"], ["T", "Torcia"], ["Tab", "Diagnostica dell'impianto"], ["F5 / F9", "Salva / ricarica"], ["Esc", "Pausa"], ["R", "Durante il decollo: torna a terra e ripara tutto"], ["H", "Nascondi l'interfaccia"]]
 
 func setup(m: Node) -> void:
 	main = m
@@ -89,7 +89,7 @@ func show_loading(t: String, f: float) -> void:
 	bg.set_anchors_preset(Control.PRESET_FULL_RECT)
 	page.add_child(bg)
 	page.move_child(bg, 0)
-	_label(v, "ELEVATOR SIM", 54)
+	_label(v, "SHIPLER", 54)
 	_label(v, t + "…", 20, Color(0.7, 0.7, 0.68))
 	var p := ProgressBar.new()
 	p.max_value = 1.0
@@ -102,17 +102,38 @@ func show_loading(t: String, f: float) -> void:
 
 func show_main() -> void:
 	var v := _column()
-	_label(v, "ELEVATOR SIM", 66)
-	_label(v, "Un edificio vuoto, un ascensore, tutti i suoi segreti.", 20, Color(0.78, 0.78, 0.75))
+	_label(v, "SHIPLER", 66)
+	_label(v, "Due edifici vuoti, due ascensori, tutti i loro segreti.", 20, Color(0.78, 0.78, 0.75))
 	_gap(v, 28)
-	if main.has_save():
-		_button(v, "Continua", main.load_game).grab_focus()
-	var n := _button(v, "Nuova partita", main.new_game)
-	if not main.has_save():
+	var last: String = main.last_save()
+	if last != "":
+		_button(v, "Continua · " + Plant.by_id(last).title, func(): main.start(last, true)).grab_focus()
+	var n := _button(v, "Scegli il livello", show_levels)
+	if last == "":
 		n.grab_focus()
 	_button(v, "Opzioni", func(): show_options(show_main))
 	_button(v, "Comandi", toggle_help)
 	_button(v, "Esci", func(): main.leave())
+	note_l = _label(v, "", 16, Color(1.0, 0.55, 0.4))
+
+func show_levels() -> void:
+	var v := _column(0.9)
+	_label(v, "Scegli il livello", 46)
+	for id: String in main.SAVES:
+		var p := Plant.by_id(id)
+		_gap(v, 16)
+		_label(v, p.title, 28, Hud.AMBER)
+		_label(v, p.note, 17, Color(0.78, 0.78, 0.75))
+		var h := HBoxContainer.new()
+		h.add_theme_constant_override("separation", 10)
+		v.add_child(h)
+		var b := _button(h, "Nuova partita", func(): main.start(id, false))
+		b.custom_minimum_size.x = 215
+		if id == main.level: b.grab_focus()
+		if main.has_save(id):
+			_button(h, "Continua", func(): main.start(id, true)).custom_minimum_size.x = 215
+	_gap(v, 22)
+	_button(v, "Indietro", show_main)
 	note_l = _label(v, "", 16, Color(1.0, 0.55, 0.4))
 
 func note(t: String) -> void:
@@ -125,12 +146,10 @@ func show_pause() -> void:
 	_gap(v, 18)
 	_button(v, "Riprendi", main.resume).grab_focus()
 	_button(v, "Salva", func():
-		main.save_game()
-		note("Partita salvata"))
+		note("Partita salvata" if main.save_game() else "In volo non si può salvare."))
 	_button(v, "Ripristina tutto l'impianto", func():
-		main._clear_jumpers()
-		main.sim.repair_all()
-		main._refresh_all()
+		if main.sim.fly: main.land()
+		else: main.repair_all()
 		main.resume())
 	_button(v, "Opzioni", func(): show_options(show_pause))
 	_button(v, "Comandi", toggle_help)

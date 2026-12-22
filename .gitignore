@@ -2,3 +2,7 @@
 build/
 *.blend1
 __pycache__/
+
+# dati personali del giocatore: stanno in %APPDATA%, mai nel repository
+salvataggio*.json
+impostazioni.cfg

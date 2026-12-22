@@ -20,11 +20,27 @@ var esr := PackedFloat64Array()
 var esi := PackedFloat64Array()
 var is_src := PackedByteArray()
 
+# Analisi della rete: si rifa' solo se cambiano i collegamenti, non quando un contatto si apre
+# (un elemento aperto resta nella struttura con conduttanza zero).
 var topo_dirty := true
-var comp_of := PackedInt32Array()
-var comp_nodes: Array = []
-var comp_els: Array = []
-var comp_dirty := {}
+var group_of := PackedInt32Array()    # nodo -> gruppo indipendente, -1 per la terra
+var groups: Array[Group] = []
+var dirty := {}                       # gruppi da ricalcolare
+var inc: Array[PackedInt32Array] = [] # elementi attaccati a ogni nodo
+var _loc := PackedInt32Array()        # nodo -> indice nel suo gruppo
+
+class Group:
+	var nodes := PackedInt32Array()
+	var els := PackedInt32Array()
+	var la := PackedInt32Array()      # capi locali di ogni elemento, -1 = terra
+	var lb := PackedInt32Array()
+	var slot := PackedInt32Array()    # posizione della conduttanza fra i due capi
+	var order := PackedInt32Array()   # ordine di eliminazione
+	var start := PackedInt32Array()   # order[q] ha i vicini start[q]..start[q + 1]
+	var nb := PackedInt32Array()
+	var sl := PackedInt32Array()
+	var pair := PackedInt32Array()    # conduttanze aggiornate da ogni coppia di vicini
+	var nslot := 0
 
 func _init() -> void:
 	node("PE")
@@ -82,25 +98,25 @@ func set_on(i: int, on: bool) -> void:
 	var v := 1 if on else 0
 	if eon[i] != v:
 		eon[i] = v
-		topo_dirty = true
+		_touch(i)
 
 func set_r(i: int, r: float) -> void:
 	if absf(er[i] - r) > 0.03 * er[i]:
 		er[i] = r
-		_touch(i)
+		if eon[i]: _touch(i)
 
 func set_emf(i: int, re: float, im := 0.0) -> void:
 	if absf(esr[i] - re) + absf(esi[i] - im) > 0.25:
 		esr[i] = re
 		esi[i] = im
-		_touch(i)
+		if eon[i]: _touch(i)
 
 func _touch(i: int) -> void:
-	if eon[i] == 0 or topo_dirty:
+	if topo_dirty:
 		return
-	var c := comp_of[ea[i]] if ea[i] != 0 else comp_of[eb[i]]
-	if c >= 0:
-		comp_dirty[c] = true
+	var g := group_of[ea[i]] if ea[i] != 0 else group_of[eb[i]]
+	if g >= 0:
+		dirty[g] = true
 
 func _find(p: PackedInt32Array, x: int) -> int:
 	while p[x] != x:
@@ -114,124 +130,177 @@ func _rebuild() -> void:
 	p.resize(n)
 	for i in n:
 		p[i] = i
+	inc.clear()
+	inc.resize(n)
 	for e in ea.size():
-		if eon[e] and ea[e] != 0 and eb[e] != 0:
+		inc[ea[e]].append(e)
+		if eb[e] != ea[e]:
+			inc[eb[e]].append(e)
+		if ea[e] != 0 and eb[e] != 0:
 			var x := _find(p, ea[e])
 			var y := _find(p, eb[e])
 			if x != y:
 				p[x] = y
-	comp_of.resize(n)
-	comp_nodes.clear()
-	comp_els.clear()
-	comp_dirty.clear()
+	group_of.resize(n)
+	_loc.resize(n)
+	groups.clear()
+	dirty.clear()
 	var m := {}
-	comp_of[0] = -1
+	group_of[0] = -1
 	for i in range(1, n):
 		var r := _find(p, i)
 		if not m.has(r):
-			m[r] = comp_nodes.size()
-			comp_nodes.append([])
-			comp_els.append([])
-		comp_of[i] = m[r]
-		comp_nodes[m[r]].append(i)
+			m[r] = groups.size()
+			groups.append(Group.new())
+		var g: Group = groups[m[r]]
+		group_of[i] = m[r]
+		_loc[i] = g.nodes.size()
+		g.nodes.append(i)
 	for e in ea.size():
-		if eon[e]:
-			var k := ea[e] if ea[e] != 0 else eb[e]
-			if k != 0:
-				comp_els[comp_of[k]].append(e)
+		var k := ea[e] if ea[e] != 0 else eb[e]
+		if k != 0 and ea[e] != eb[e]:
+			groups[group_of[k]].els.append(e)
+	for i in groups.size():
+		_analyse(groups[i])
+		dirty[i] = true
 	topo_dirty = false
+
+## Decide l'ordine di eliminazione stella-poligono, prima i nodi con meno vicini (reti quasi ad albero).
+func _analyse(g: Group) -> void:
+	var n := g.nodes.size()
+	var adj: Array[Dictionary] = []
+	adj.resize(n)
+	for k in n:
+		adj[k] = {}
+	for e in g.els:
+		var a := _loc[ea[e]] if ea[e] != 0 else -1
+		var b := _loc[eb[e]] if eb[e] != 0 else -1
+		g.la.append(a)
+		g.lb.append(b)
+		var s := -1
+		if a >= 0 and b >= 0:
+			if adj[a].has(b):
+				s = adj[a][b]
+			else:
+				s = g.nslot
+				g.nslot += 1
+				adj[a][b] = s
+				adj[b][a] = s
+		g.slot.append(s)
+	var todo := range(n)
+	while not todo.is_empty():
+		var rest := []
+		var lim := 1 << 30
+		for k: int in todo:
+			lim = mini(lim, adj[k].size())
+		for k: int in todo:
+			var ak := adj[k]
+			if ak.size() > maxi(lim, 1):
+				rest.append(k)
+				continue
+			g.order.append(k)
+			g.start.append(g.nb.size())
+			var v := ak.keys()
+			for i in v.size():
+				var x: int = v[i]
+				g.nb.append(x)
+				g.sl.append(ak[x])
+				adj[x].erase(k)
+				for j in range(i + 1, v.size()):
+					var y: int = v[j]
+					if not adj[x].has(y):
+						adj[x][y] = g.nslot
+						adj[y][x] = g.nslot
+						g.nslot += 1
+					g.pair.append(adj[x][y])
+		todo = rest
+	g.start.append(g.nb.size())
 
 ## Ritorna true se qualcosa e' stato ricalcolato.
 func solve() -> bool:
 	if topo_dirty:
 		_rebuild()
-		for c in comp_nodes.size():
-			_solve_comp(c)
-		return true
-	if comp_dirty.is_empty():
+	if dirty.is_empty():
 		return false
-	for c in comp_dirty:
-		_solve_comp(c)
-	comp_dirty.clear()
+	for i in dirty:
+		_solve_group(groups[i])
+	dirty.clear()
 	return true
 
-func _solve_comp(c: int) -> void:
-	var nodes: Array = comp_nodes[c]
-	var els: Array = comp_els[c]
-	if els.is_empty():
-		for k in nodes:
-			vr[k] = 0.0
-			vi[k] = 0.0
-		return
-	var adj := {}
-	var leak := {}
-	var rr := {}
-	var ri := {}
-	for k in nodes:
-		adj[k] = {}
-		leak[k] = GLEAK
-		rr[k] = 0.0
-		ri[k] = 0.0
-	for e: int in els:
-		var a := ea[e]
-		var b := eb[e]
-		if a == b:
+func _solve_group(g: Group) -> void:
+	var n := g.nodes.size()
+	var c := PackedFloat64Array()
+	c.resize(g.nslot)
+	var leak := PackedFloat64Array()
+	leak.resize(n)
+	leak.fill(GLEAK)
+	var rr := PackedFloat64Array()
+	rr.resize(n)
+	var ri := PackedFloat64Array()
+	ri.resize(n)
+	for q in g.els.size():
+		var e := g.els[q]
+		if eon[e] == 0:
 			continue
-		var g := 1.0 / er[e]
-		if a != 0:
-			if b != 0:
-				adj[a][b] = adj[a].get(b, 0.0) + g
-			else:
-				leak[a] += g
-			rr[a] -= g * esr[e]
-			ri[a] -= g * esi[e]
-		if b != 0:
-			if a != 0:
-				adj[b][a] = adj[b].get(a, 0.0) + g
-			else:
-				leak[b] += g
-			rr[b] += g * esr[e]
-			ri[b] += g * esi[e]
-	# Eliminazione stella-poligono, prima i nodi con meno vicini (reti quasi ad albero).
-	var order: Array[int] = []
-	var todo := nodes.duplicate()
-	while not todo.is_empty():
-		var rest: Array = []
-		var lim := 1 << 30
-		for k: int in todo:
-			lim = mini(lim, adj[k].size())
-		for k: int in todo:
-			var ak: Dictionary = adj[k]
-			if ak.size() > maxi(lim, 1):
-				rest.append(k)
-				continue
-			var d: float = leak[k]
-			for j in ak:
-				d += ak[j]
-			var lk: float = leak[k] / d
-			for i in ak:
-				var gi: float = ak[i]
-				var ai: Dictionary = adj[i]
-				ai.erase(k)
-				leak[i] += gi * lk
-				rr[i] += gi / d * rr[k]
-				ri[i] += gi / d * ri[k]
-				for j in ak:
-					if j != i:
-						ai[j] = ai.get(j, 0.0) + gi * ak[j] / d
-			order.append(k)
-			leak[k] = d
-		todo = rest
-	for q in range(order.size() - 1, -1, -1):
+		var a := g.la[q]
+		var b := g.lb[q]
+		var y := 1.0 / er[e]
+		if a < 0:
+			leak[b] += y
+		elif b < 0:
+			leak[a] += y
+		else:
+			c[g.slot[q]] += y
+		if is_src[e]:
+			if a >= 0:
+				rr[a] -= y * esr[e]
+				ri[a] -= y * esi[e]
+			if b >= 0:
+				rr[b] += y * esr[e]
+				ri[b] += y * esi[e]
+	var order := g.order
+	var start := g.start
+	var nb := g.nb
+	var sl := g.sl
+	var pair := g.pair
+	var p := 0
+	for q in n:
 		var k := order[q]
-		var sr: float = rr[k]
-		var si: float = ri[k]
-		var ak: Dictionary = adj[k]
-		for j in ak:
-			sr += ak[j] * vr[j]
-			si += ak[j] * vi[j]
-		vr[k] = sr / leak[k]
-		vi[k] = si / leak[k]
+		var t0 := start[q]
+		var t1 := start[q + 1]
+		var d := leak[k]
+		for t in range(t0, t1):
+			d += c[sl[t]]
+		var lk := leak[k] / d
+		var ar := rr[k] / d
+		var ai := ri[k] / d
+		for t in range(t0, t1):
+			var gi := c[sl[t]]
+			if gi == 0.0:
+				p += t1 - t - 1
+				continue
+			var i := nb[t]
+			leak[i] += gi * lk
+			rr[i] += gi * ar
+			ri[i] += gi * ai
+			var gd := gi / d
+			for u in range(t + 1, t1):
+				c[pair[p]] += gd * c[sl[u]]
+				p += 1
+		leak[k] = d
+	var nodes := g.nodes
+	for q in range(n - 1, -1, -1):
+		var k := order[q]
+		var sr := rr[k]
+		var si := ri[k]
+		for t in range(start[q], start[q + 1]):
+			var gi := c[sl[t]]
+			if gi != 0.0:
+				var j := nodes[nb[t]]
+				sr += gi * vr[j]
+				si += gi * vi[j]
+		vr[nodes[k]] = sr / leak[k]
+		vi[nodes[k]] = si / leak[k]
 
 ## Tensione (modulo) fra due nodi.
 func volt(a: String, b := "PE") -> float:
@@ -256,19 +325,17 @@ func cur(i: int) -> float:
 func continuity(a: int, b: int) -> bool:
 	if a == b:
 		return true
+	if topo_dirty:
+		_rebuild()
 	var seen := {a: true}
 	var q := [a]
 	while not q.is_empty():
 		var x: int = q.pop_back()
-		for e in ea.size():
+		for e in inc[x]:
 			if eon[e] == 0 or er[e] > 5.0 or is_src[e]:
 				continue
-			var y := -1
-			if ea[e] == x:
-				y = eb[e]
-			elif eb[e] == x:
-				y = ea[e]
-			if y >= 0 and not seen.has(y):
+			var y := eb[e] if ea[e] == x else ea[e]
+			if not seen.has(y):
 				if y == b:
 					return true
 				seen[y] = true
